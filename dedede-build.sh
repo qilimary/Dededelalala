@@ -2008,7 +2008,8 @@ public final class CorrectionCore {
 
     /** Conservative, length-preserving punctuation edits; no whitespace or content changes. */
     private static final class PunctuationNormalizer {
-        private static final String ASCII = ",.?!:;", CHINESE = "，。？！：；";
+        // Keep period characters unchanged: list labels and sentence boundaries are ambiguous.
+        private static final String ASCII = ",?!:;", CHINESE = "，？！：；";
         // Protect technical tokens, including Unicode URL paths, emails, domains, file names and paths.
         private static final Pattern TECH = Pattern.compile(
             "(?i)(?<![a-z0-9_])(?:(?:[a-z][a-z0-9+.-]{1,20}://|www\\.)[^\\s，。！？；：、（）“”‘’《》<>]+"
@@ -2021,6 +2022,23 @@ public final class CorrectionCore {
             + "|[0-9]+[.,:，。：/／\\-－][0-9][0-9.,:，。：/／\\-－]*)");
         private static final Pattern CODE = Pattern.compile(
             "(?i)(?:^\\s*(?:#(?:include|define)\\b|(?:def|class|import|from|function|return|const|let|var|SELECT|INSERT|UPDATE)\\s+[a-z_]|[-+*]\\s|\\d+[.)]\\s|>\\s|\\|)|[{}<>]|==|!=|=>|->|:=|&&|\\|\\||[a-z0-9_]\\s*=\\s*[^=]|\\[[^\\]\\r\\n]{0,512}\\]\\s*\\(|\\\\[a-zA-Z])");
+        // Numeric punctuation is literal at any position, not just at line start.
+        private static final String HAN_NUMERALS = "零〇一二三四五六七八九十百千万亿两廿卅壹贰叁肆伍陆柒捌玖拾佰仟";
+        private static final Pattern NUMBER_WORD = Pattern.compile(
+            "(?i)(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:-(?:one|two|three|four|five|six|seven|eight|nine))?)");
+        private static boolean numericOrListMarker(String text, int left, int start) {
+            if (left < start) return false;
+            char c = text.charAt(left);
+            if (Character.isDigit(c) || HAN_NUMERALS.indexOf(c) >= 0) return true;
+            if (!latin(c)) return false;
+            int begin = left;
+            while (begin > start && left - begin < 31 && (latin(text.charAt(begin - 1)) || text.charAt(begin - 1) == '-')) begin--;
+            if (begin > start) {
+                char before = text.charAt(begin - 1);
+                if (latin(before) || Character.isDigit(before) || before == '_' || before == '-') return false;
+            }
+            return NUMBER_WORD.matcher(text).region(begin, left + 1).matches();
+        }
         private PunctuationNormalizer() {}
 
         static char[] collect(String text, boolean[] custom, boolean[] exact, boolean[] literal, boolean[] quoted, BooleanSupplier cancelled) {
@@ -2037,9 +2055,9 @@ public final class CorrectionCore {
                     if (han(c)) hasHan = true;
                     else if (c < 128) {
                         if (latin(c)) { hasLatin = true; technicalHint = true; }
-                        else if (ASCII.indexOf(c) >= 0 || "()\"'".indexOf(c) >= 0) hasAscii = true;
+                        else if (c == '.' || ASCII.indexOf(c) >= 0 || "()\"'".indexOf(c) >= 0) hasAscii = true;
                         else if (!Character.isWhitespace(c)) technicalHint = true;
-                    } else if (CHINESE.indexOf(c) >= 0 || "（）".indexOf(c) >= 0) hasChinese = true;
+                    } else if (c == '。' || CHINESE.indexOf(c) >= 0 || "（）".indexOf(c) >= 0) hasChinese = true;
                     else if (Character.isLetter(c)) hasOtherScript = true;
                     if ((end & 4095) == 0 && cancelled.getAsBoolean()) return null;
                 }
@@ -2071,7 +2089,7 @@ public final class CorrectionCore {
                                 int l = neighbor(text, i - 1, start, end, -1), r = neighbor(text, i + 1, start, end, 1);
                                 char left = l < 0 ? 0 : text.charAt(l), right = r < 0 ? 0 : text.charAt(r);
                                 // Numbers, repeated punctuation, emoticons and operators are intentionally untouched.
-                                if (Character.isDigit(left) || Character.isDigit(right) || ambiguousNeighbor(left, c) || ambiguousNeighbor(right, c)) continue;
+                                if (numericOrListMarker(text, l, start) || Character.isDigit(right) || ambiguousNeighbor(left, c) || ambiguousNeighbor(right, c)) continue;
                                 if (c == ':' && i + 1 < end && "DPOpdxXoO3".indexOf(text.charAt(i + 1)) >= 0
                                         && (i + 2 == end || Character.isWhitespace(text.charAt(i + 2)))) continue;
                                 char replacement = 0;
@@ -2144,7 +2162,7 @@ public final class CorrectionCore {
                 if (a < 0 || locked(k, start, tech, custom, exact, literal)) continue;
                 int prev = neighbor(s, k - 1, open + 1, close, -1), next = neighbor(s, k + 1, open + 1, close, 1);
                 char left = prev < 0 ? 0 : s.charAt(prev), right = next < 0 ? 0 : s.charAt(next);
-                if (Character.isDigit(left) || Character.isDigit(right) || ambiguousNeighbor(left, c) || ambiguousNeighbor(right, c)) continue;
+                if (numericOrListMarker(s, prev, open + 1) || Character.isDigit(right) || ambiguousNeighbor(left, c) || ambiguousNeighbor(right, c)) continue;
                 if (chineseContext(s, prev, next, open + 1, close, c)) {
                     if (edits == null) edits = new char[s.length()];
                     edits[k] = CHINESE.charAt(a);
@@ -2166,7 +2184,7 @@ public final class CorrectionCore {
             if (x == 0) return false;
             if (x == '"' || x == '\'' || x == '“' || x == '”' || x == '‘' || x == '’') return false;
             if (x == '(' || x == ')' || x == '（' || x == '）') return c == ':' || c == '：' || x == '(' || x == '（';
-            return ASCII.indexOf(x) >= 0 || CHINESE.indexOf(x) >= 0 || "…、·/\\@#%+-=*&|_^~`<>[]{}".indexOf(x) >= 0;
+            return x == '.' || x == '。' || ASCII.indexOf(x) >= 0 || CHINESE.indexOf(x) >= 0 || "…、·/\\@#%+-=*&|_^~`<>[]{}".indexOf(x) >= 0;
         }
         private static boolean hanBeyondWord(String s, int i, int start, int end, int dir) {
             if (i < 0) return false;
@@ -2178,8 +2196,6 @@ public final class CorrectionCore {
         }
         private static boolean chineseContext(String s, int l, int r, int start, int end, char c) {
             char left = l < 0 ? 0 : s.charAt(l), right = r < 0 ? 0 : s.charAt(r);
-            // A period directly before an ASCII word can be a file extension or domain.
-            if (c == '.' && latin(right) && r >= 0 && r == l + 2) return false;
             if (han(left) || han(right)) return true;
             // Closing a Chinese clause ending in one English name: 我喜欢Python!
             if (latin(left) && (r < 0 || right == '"' || right == '”' || han(right)) && hanBeyondWord(s, l, start, end, -1)) return true;
@@ -3885,6 +3901,8 @@ public class MainActivity extends AppCompatActivity {
         if (rulesAttempted) return;
         rulesAttempted = true;
         try {
+            // Standalone class labels in evaluation tables are literal characters, not grammar particles.
+            addProtectedTargetPattern("(?:^|[\\n\\r])[ \t]*([的地得做作])(?=[ \t]+(?i:F1(?:-score)?|F0\\.5|F2|precision|recall|accuracy|support|P/R/F1)(?![A-Za-z0-9_]))");
             // Prevent HCAM from changing 期待地搓手手 into 期待的搓手手.
             addProtectedTargetPattern("期待(地)(?=搓手手)");
             addProtectedTargetPattern("([做作])(?=的(?:判断|决定))");
