@@ -396,7 +396,11 @@ public final class Proofreader {
     public static final class Edit {
         public final int start,end;
         public final String source,replacement,explanation;
-        Edit(int start,String source,String replacement,String explanation){this.start=start;this.end=start+source.length();this.source=source;this.replacement=replacement;this.explanation=explanation;}
+        final String restoreGroup;
+        Edit(int start,String source,String replacement,String explanation,String restoreGroup){
+            this.start=start;this.end=start+source.length();this.source=source;
+            this.replacement=replacement;this.explanation=explanation;this.restoreGroup=restoreGroup;
+        }
     }
     private final int wordCount;
     // Compact trie: integer/character arrays, no substring allocation during exact scanning.
@@ -553,7 +557,7 @@ public final class Proofreader {
     public static boolean touchesIdentifier(String text,int start,int end){
         return start>0&&identifierCharacter(text.codePointBefore(start))||end<text.length()&&identifierCharacter(text.codePointAt(end));
     }
-    private static boolean identifierCharacter(int cp){return cp=='_'||!hanCodePoint(cp)&&Character.isLetterOrDigit(cp);}
+    static boolean identifierCharacter(int cp){return cp=='_'||!hanCodePoint(cp)&&Character.isLetterOrDigit(cp);}
     /** A built-in permutation must not reorder the seam of a legitimate ABAB/ABCABC repetition. */
     public static boolean crossesRepetition(String text,int start,String source,String replacement){
         if(source.length()<2||source.length()>16||source.length()!=replacement.length()||source.equals(replacement))return false;
@@ -599,7 +603,7 @@ public final class Proofreader {
             if(cancelled.getAsBoolean())return null;
             int start=repeatedSubject.start(2),end=repeatedSubject.end(2),begin=repeatedSubject.start(1);
             if(!any(custom,begin,end)&&!any(exact,begin,end)&&!any(literals,begin,end))
-                pending.add(new Edit(start,text.substring(start,end),"",""));
+                pending.add(new Edit(start,text.substring(start,end),"","","repeat:subject"));
         }
         boolean[] pronounLiterals=null;
         for(int p=0;p<text.length();p++){
@@ -616,7 +620,7 @@ public final class Proofreader {
                         if(pronounLiterals==null)pronounLiterals=literalPositions(text,true,true);
                         allowed=!any(pronounLiterals,p,end);
                     }
-                    if(allowed)pending.add(new Edit(p,text.substring(p,end),String.valueOf(c),""));
+                    if(allowed)pending.add(new Edit(p,text.substring(p,end),String.valueOf(c),"","repeat:pronoun"));
                 }
             }
             if(literals[p])continue;
@@ -624,7 +628,7 @@ public final class Proofreader {
                 if(c!=word.charAt(0)||p>=word.length()&&text.regionMatches(p-word.length(),word,0,word.length()))continue;int stop=p+word.length()*2;
                 if(stop>text.length()||!text.startsWith(word+word,p)||!left(text,p,DUP_LEFT_WORDS)&&!suffix(text,p,LEFT_WORDS))continue;
                 while(text.startsWith(word,stop))stop+=word.length();
-                if(!namedUse(text,stop)&&!any(custom,p,stop)&&!any(exact,p,stop)&&!any(literals,p,stop))pending.add(new Edit(p,text.substring(p,stop),word,""));
+                if(!namedUse(text,stop)&&!any(custom,p,stop)&&!any(exact,p,stop)&&!any(literals,p,stop))pending.add(new Edit(p,text.substring(p,stop),word,"","repeat:word"));
             }
         }
         pending.sort((a,b)->a.start!=b.start?Integer.compare(a.start,b.start):Integer.compare(b.end,a.end));
@@ -673,8 +677,6 @@ import java.util.function.BooleanSupplier;
 
 /** Document-scoped evidence. Only the two read-only indices survive between articles. */
 final class TermMatcher {
-    private static final String[] LEFT = words("这项 这种 研究 检查 发现 提示 诊断为 患有 出现 进行 使用 采用 了解 学习 讨论 包含 属于 关于 利用 通过 所谓 称为 称作 名为 观察到 检测到 一台 一张 这张 那张 这副 那副 这台 那台 这个 那个 分析 测定 测量 记录 计算 是 为 的 与 和 对 将 把 及 有");
-    private static final String[] RIGHT = words("的 是 与 和 或 等 及 为 已 后 前 时 中 可 具有 有助于 即将 明显 异常 增高 降低 升高 正常 检查 检测 结果 分析 水平 患者 治疗 技术 方法 过程");
     private static final String[] INTRO = words("全称是 全称为 正式名称是 正式名称为 代号是 代号为 代号叫 代号 名字叫 名字是 招牌上写着 地图上标着 名叫 名为 叫作 叫做 他叫 她叫");
     private static final String[] MOVE = words("来到了 走过 来到过 到了 去了 住在 守在 经过 赶到 来到 抵达 前往 走进 走出 走到 回到 路过 离开 位于 途经 就在 约在 站在 在 到 去 从 向");
     private static final String[] SUBJECT = words("只见 看见 看向 转向 望向 望着 看着 喊住 叫住 见到 遇见 告诉 问道 随后 后来 接着 然后 突然 忽然 此时 这时 只听 那位");
@@ -703,6 +705,7 @@ final class TermMatcher {
     private static final String BAD_STEM = "的了着过去从在到向把被与和及跟就去是为有又也都还正在称叫名走来抵离赶进出入这那他她我你您它很将让往对说问";
     private static final String SHAPE = "未末晴睛己已戊戌祎袆汨汩晏宴钧钓玮玫";
     private static final String DOCUMENT_TERM="正文术语复现";
+    private static final int DOCUMENT_TERM_DISTANCE=2500;
     private static final String TERM = "术语同音纠错", ENTITY = "正文实体一致性";
     static final String SUSPECTED_TYPO = "疑似错别字";
     private final char[][] sounds = new char[65536][];
@@ -717,6 +720,15 @@ final class TermMatcher {
     }
     static final class Hit {
         final int start,end,change; final String value,reason;
+        private String restoreGroup;
+        String group(String text) {
+            return restoreGroup != null ? restoreGroup : "term:" + text.substring(start,end) + ">" + value;
+        }
+        Hit letter(String text,int at) {
+            Hit h = new Hit(at,String.valueOf(value.charAt(at-start)),0,reason);
+            h.restoreGroup = group(text);
+            return h;
+        }
         Hit(int start,String value,int diff,String reason){this(start,value,diff,value.length(),reason);}
         Hit(int start,String value,int diff,int length,String reason){this.start=start;end=start+length;change=start+diff;this.value=value;this.reason=reason;}
     }
@@ -835,7 +847,8 @@ final class TermMatcher {
             if(delta==0&&source==target){
                 doc.occupied.set(start,end);
                 if(!guarded(custom,exact,literal,start,end)){
-                    doc.exact.add(w);
+                    List<Integer> starts = doc.exact.computeIfAbsent(w, ignored -> new ArrayList<>());
+                    if (starts.isEmpty() || starts.get(starts.size()-1) != start) starts.add(start);
                     if(start>0&&s.charAt(start-1)==target&&edge(s,start-2))
                         addEndRepeat(doc,s,start-1,end,0,entry,custom,exact,literal);
                     if(end<s.length()&&s.charAt(end)==w.charAt(n-1)&&edge(s,end+1))
@@ -1053,7 +1066,18 @@ final class TermMatcher {
     }
     private static final class Scan {
         final List<Hit> hits=new ArrayList<>(),toneHits=new ArrayList<>(),longHits=new ArrayList<>();
-        final Set<String> exact=new HashSet<>();
+        final Map<String,List<Integer>> exact=new HashMap<>();
+
+        boolean hasExactNearby(String term,int start) {
+            List<Integer> positions=exact.get(term);
+            if(positions==null)return false;
+            // Exact hits are collected left to right. Find the first one in range.
+            int i=Collections.binarySearch(positions,start-DOCUMENT_TERM_DISTANCE);
+            if(i<0)i=-i-1;
+            int required = term.length() <= 4 ? 2 : 1;
+            int last = i + required - 1;
+            return last<positions.size() && positions.get(last)-start<=DOCUMENT_TERM_DISTANCE;
+        }
         final BitSet occupied=new BitSet();
         final Map<String,List<Mention>> people=new HashMap<>(), places=new HashMap<>();
         final Map<String,List<List<Mention>>> groups=new HashMap<>();
@@ -1140,7 +1164,7 @@ final class TermMatcher {
         List<Hit> eligible=new ArrayList<>();
         for(Hit h:doc.longHits){
             if(h.reason.equals(DOCUMENT_TERM)){
-                if(!doc.exact.contains(h.value))continue;
+                if(!doc.hasExactNearby(h.value,h.start))continue;
                 int p=h.change;
                 if(p==h.start&&!edge(s,p-1)||p==h.end-1&&!edge(s,p+1))continue;
                 if(p>h.start&&knownPair(s.charAt(p-1),s.charAt(p))||
@@ -1172,7 +1196,7 @@ final class TermMatcher {
             if(disagreement>=0&&disagreement<hit.end)continue;
             for(int p=hit.start;p<hit.end;p++){
                 if(!claimed.get(p)&&s.charAt(p)!=agreed[p]){
-                    primary.add(new Hit(p,String.valueOf(agreed[p]),0,hit.reason));
+                    primary.add(hit.letter(s,p));
                     claimed.set(p);
                 }
             }
@@ -1186,10 +1210,8 @@ final class TermMatcher {
         if (h.reason.equals(EXTRA) || (!missing && (length>=4))) return true;
         boolean leftEdge = edge(s,h.start-1), rightEdge = edge(s,h.end);
         if (missing ? length >= 5 && (leftEdge || rightEdge) : (h.change-h.start == 0 ? leftEdge : rightEdge)) return true;
-        boolean leftEvidence = leftEdge || before(s,h.start,LEFT);
-        boolean rightEvidence = rightEdge || after(s,h.end,RIGHT);
-        if (!missing && h.change-h.start==1) return leftEvidence || rightEvidence || doc.exact.contains(h.value);
-        return (leftEvidence && rightEvidence) || doc.exact.contains(h.value);
+        if (!missing && h.change-h.start==1) return leftEdge || rightEdge || doc.hasExactNearby(h.value,h.start);
+        return (leftEdge && rightEdge) || doc.hasExactNearby(h.value,h.start);
     }
 
     private void inspectMarker(Scan doc,String s,int offset,Marker marker,boolean[] custom,boolean[] exact,boolean[] literal){
@@ -1463,6 +1485,7 @@ public final class CorrectionCore {
         final char[] punctuationEdits = PunctuationNormalizer.collect(text, customAll, exactAll, literals, quotedAll,
                 () -> listener != null && listener.isCancelled());
         if (listener != null && listener.isCancelled()) return null;
+        java.util.BitSet ordinalResources = null;
         int sentenceOffset = 0, skipUntil = 0;
         List<String> sentences = splitText(text, text.length());
         List<List<MainActivity.TextBlock>> stage = new ArrayList<>(sentences.size());
@@ -1497,7 +1520,7 @@ public final class CorrectionCore {
                 Proofreader.Edit proof = proofEdits[sentenceStart + cursor];
                 if (proof != null && (typoMatch == null || !typoMatch.custom)) {
                     appendPlainSpan(intermediate, sentence, plainStart, cursor);
-                    appendProofChange(intermediate, proof.source, proof.replacement);
+                    appendProofChange(intermediate, proof);
                     skipUntil = proof.end;
                     cursor += proof.source.length();
                     plainStart = cursor;
@@ -1514,6 +1537,21 @@ public final class CorrectionCore {
                     continue;
                 }
 
+                int absolute = sentenceStart + cursor;
+                if (sentence.charAt(cursor) == '第' && cursor + 1 < sentence.length()
+                        && !protectedPositions[cursor] && !protectedPositions[cursor+1]
+                        && !literals[absolute] && !literals[absolute+1] && simpleOrdinal(text, absolute)) {
+                    if (ordinalResources == null) ordinalResources = ordinalResources(text);
+                    if (!ordinalResources.get(absolute)) {
+                        String original = sentence.substring(cursor, cursor+2);
+                        String replacement = "第" + "一二三四五六七八九".charAt(Character.digit(original.charAt(1),10)-1);
+                        appendPlainSpan(intermediate, sentence, plainStart, cursor);
+                        appendGrammarChange(intermediate, original, replacement, "一位序数", "ordinal");
+                        cursor += 2;
+                        plainStart = cursor;
+                        continue;
+                    }
+                }
                 char punctuation = punctuationEdits == null ? 0 : punctuationEdits[sentenceStart + cursor];
                 if (punctuation != 0 && !protectedPositions[cursor]) {
                     appendPlainSpan(intermediate, sentence, plainStart, cursor);
@@ -1703,7 +1741,7 @@ public final class CorrectionCore {
             if(hit.value.length()!=hit.end-hit.start||TermMatcher.SUSPECTED_TYPO.equals(hit.reason))continue;
             boolean conflict=false;for(int j=hit.start;j<hit.end;j++)if(text.charAt(j)!=hit.value.charAt(j-hit.start)&&locked[j-start]){conflict=true;break;}
             if(conflict)continue;
-            for(int j=hit.start;j<hit.end;j++)if(text.charAt(j)!=hit.value.charAt(j-hit.start))edits.add(new TermMatcher.Hit(j,hit.value.substring(j-hit.start,j-hit.start+1),0,1,hit.reason));
+            for(int j=hit.start;j<hit.end;j++)if(text.charAt(j)!=hit.value.charAt(j-hit.start))edits.add(hit.letter(text,j));
         }
         if(edits.isEmpty())return blocks;
         edits.sort(java.util.Comparator.comparingInt(h->h.start));
@@ -1715,10 +1753,44 @@ public final class CorrectionCore {
             int begin=i,stop=start;while(i<blocks.size()&&blocks.get(i).type==0&&!blocks.get(i).isMutable)stop+=blocks.get(i++).current.length();
             int copy=start;
             while(index<edits.size()&&edits.get(index).start<stop){TermMatcher.Hit hit=edits.get(index++);if(hit.start<copy||hit.end>stop)continue;
-                appendNormalText(output,text.substring(copy,hit.start));String original=text.substring(hit.start,hit.end);boolean review=TermMatcher.SUSPECTED_TYPO.equals(hit.reason);MainActivity.TextBlock edited=new MainActivity.TextBlock(original,review?original:hit.value,true,1f,review?6:2);if(review){edited.modelCorrected=hit.value;edited.exp=hit.reason;}output.add(edited);copy=hit.end;}
+                appendNormalText(output,text.substring(copy,hit.start));String original=text.substring(hit.start,hit.end);boolean review=TermMatcher.SUSPECTED_TYPO.equals(hit.reason);MainActivity.TextBlock edited=new MainActivity.TextBlock(original,review?original:hit.value,true,1f,review?6:2);edited.restoreGroup=hit.group(text);if(review){edited.modelCorrected=hit.value;edited.exp=hit.reason;}output.add(edited);copy=hit.end;}
             if(copy==start)output.addAll(blocks.subList(begin,i));else appendNormalText(output,text.substring(copy,stop));start=stop;
         }
         return output;
+    }
+
+    private static final Pattern ORDINAL_FILE = Pattern.compile(
+            "第[1-9１-９][\\p{L}\\p{N}_-]{0,254}\\.[A-Za-z][A-Za-z0-9]{0,9}\\b");
+    private static java.util.BitSet ordinalResources(String text) {
+        java.util.BitSet marked = new java.util.BitSet();
+        if (text.indexOf('/') < 0 && text.indexOf('\\') < 0 && text.indexOf('.') < 0) return marked;
+        for (Pattern pattern : new Pattern[]{PunctuationNormalizer.TECH, ORDINAL_FILE}) {
+            Matcher matches = pattern.matcher(text);
+            while (matches.find()) marked.set(matches.start(), matches.end());
+        }
+        return marked;
+    }
+
+    private static boolean simpleOrdinal(String text, int at) {
+        char digit = text.charAt(at+1);
+        if (!(digit >= '1' && digit <= '9' || digit >= '１' && digit <= '９')) return false;
+        int end = at+2;
+        if (end < text.length() && Proofreader.identifierCharacter(text.codePointAt(end))) return false;
+        if (at > 0 && Proofreader.identifierCharacter(text.codePointBefore(at))) {
+            int previous = at;
+            while (previous > 0 && Character.isDigit(text.charAt(previous-1))) previous--;
+            if (previous == at || previous == 0 || text.charAt(previous-1) != '第') return false;
+        }
+        if (end == text.length()) return true;
+        char next = text.charAt(end);
+        if (next == '题' && end+1 < text.length() && ".．".indexOf(text.charAt(end+1)) >= 0) return false;
+        if ("十百千万亿零〇％%‰".indexOf(next) >= 0) return false;
+        if ("．.、，,：:/／-－~～—至到".indexOf(next) >= 0) {
+            int p = end+1;
+            while (p < text.length() && Character.isWhitespace(text.charAt(p))) p++;
+            if (p < text.length() && Character.isDigit(text.charAt(p))) return false;
+        }
+        return true;
     }
 
     private static int progressInterval(int length) { return length > 100000 ? 1200 : (length > 30000 ? 700 : 350); }
@@ -1848,7 +1920,7 @@ public final class CorrectionCore {
         List<MainActivity.TextBlock> rendered = null;
         StringBuilder replacement = null;
         int changeEnd = -1, copiedTo = -1;
-        String explanation = "";
+        String explanation = "", restoreGroup = "";
         for (int at = 0; at < length;) {
             if (listener != null && listener.isCancelled()) return null;
             GrammarHit hit = hits[at];
@@ -1872,12 +1944,13 @@ public final class CorrectionCore {
                 if (changeEnd < 0 || spanStart >= changeEnd) {
                     if (changeEnd >= 0) {
                         replacement.append(projected, copiedTo, changeEnd);
-                        appendGrammarChange(result, source.take(changeEnd, null), replacement.toString(), explanation);
+                        appendGrammarChange(result, source.take(changeEnd, null), replacement.toString(), explanation, restoreGroup);
                     }
                     source.take(spanStart, result);
                     changeEnd = spanEnd;
                     copiedTo = spanStart;
                     explanation = change.exp;
+                    restoreGroup = hit == null ? "quant:" + projected.charAt(at+1) : hit.rule.restoreGroup;
                     if (replacement == null) replacement = new StringBuilder();
                     else replacement.setLength(0);
                 }
@@ -1889,7 +1962,7 @@ public final class CorrectionCore {
         }
         if (changeEnd >= 0) {
             replacement.append(projected, copiedTo, changeEnd);
-            appendGrammarChange(result, source.take(changeEnd, null), replacement.toString(), explanation);
+            appendGrammarChange(result, source.take(changeEnd, null), replacement.toString(), explanation, restoreGroup);
         }
         source.take(length, result);
         return result;
@@ -1918,7 +1991,8 @@ public final class CorrectionCore {
         }
     }
 
-    private static void appendProofChange(List<MainActivity.TextBlock> blocks, String source, String replacement) {
+    private static void appendProofChange(List<MainActivity.TextBlock> blocks, Proofreader.Edit proof) {
+        String source = proof.source, replacement = proof.replacement;
         // Keep only the changed characters in the review mark. A duplicate is a deletion, without a parenthetical note.
         int prefix=0,suffix=0;
         if(source.length()>replacement.length()){
@@ -1930,15 +2004,19 @@ public final class CorrectionCore {
             while(suffix<source.length()-prefix&&suffix<replacement.length()-prefix&&source.charAt(source.length()-1-suffix)==replacement.charAt(replacement.length()-1-suffix))suffix++;
         }
         appendProtectedText(blocks,source.substring(0,prefix));
-        appendGrammarChange(blocks,source.substring(prefix,source.length()-suffix),replacement.substring(prefix,replacement.length()-suffix),"");
+        appendGrammarChange(blocks,source.substring(prefix,source.length()-suffix),replacement.substring(prefix,replacement.length()-suffix),"",proof.restoreGroup);
         appendProtectedText(blocks,source.substring(source.length()-suffix));
     }
     private static void appendProtectedText(List<MainActivity.TextBlock> blocks,String text) {
         if(!text.isEmpty())blocks.add(new MainActivity.TextBlock(text,text,false,0f,2));
     }
     private static void appendGrammarChange(List<MainActivity.TextBlock> blocks, String original, String replacement, String explanation) {
+        appendGrammarChange(blocks, original, replacement, explanation, "");
+    }
+    private static void appendGrammarChange(List<MainActivity.TextBlock> blocks, String original, String replacement, String explanation, String group) {
         if (original.equals(replacement)) { appendNormalText(blocks, original); return; }
         MainActivity.TextBlock block = new MainActivity.TextBlock(original, replacement, true, 1.0f, 6);
+        block.restoreGroup = group;
         block.exp = replacement.isEmpty() ? "" : explanation;
         blocks.add(block);
     }
@@ -3133,7 +3211,7 @@ public final class HistoryStore {
             List<MainActivity.TextBlock> copy = new ArrayList<>(sentence.size());
             for (MainActivity.TextBlock block : sentence) {
                 MainActivity.TextBlock item = new MainActivity.TextBlock(block.original, block.current, block.isMutable, block.conf, block.type);
-                item.modelCorrected = block.modelCorrected; item.userModified = block.userModified; item.exp = block.exp; copy.add(item);
+                item.modelCorrected = block.modelCorrected; item.userModified = block.userModified; item.exp = block.exp; item.restoreGroup = block.restoreGroup; copy.add(item);
             }
             snapshot.add(copy);
         }
@@ -3655,9 +3733,11 @@ public class MainActivity extends AppCompatActivity {
     }
     public static class GramRule {
         public final Pattern pattern; public final String[][] options; public final boolean professionalOnly;
+        final String restoreGroup;
         private final String requiredLiteral;
         private final String[] requiredAny;
         GramRule(String regex, String[][] options, boolean professionalOnly) {
+            restoreGroup = "rule:" + java.util.UUID.nameUUIDFromBytes(regex.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             pattern = Pattern.compile(regex); this.options = options; this.professionalOnly = professionalOnly;
             String bestLit = null; String[] bestAny = null;
             if (regex != null && !regex.contains("(?i") && !regex.contains("\\Q")) {
@@ -4568,7 +4648,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static class TextBlock {
-        String original, current, modelCorrected, exp = "";
+        String original, current, modelCorrected, exp = "", restoreGroup = "";
+
+        boolean sameCorrection(TextBlock other) {
+            if (!isMutable || !other.isMutable || type != other.type) return false;
+            if (!restoreGroup.isEmpty() || !other.restoreGroup.isEmpty()) return restoreGroup.equals(other.restoreGroup);
+            return original.equals(other.original) && modelCorrected.equals(other.modelCorrected)
+                    && exp.equals(other.exp);
+        }
         boolean isMutable, userModified;
         float conf;
         int type;
@@ -4698,7 +4785,7 @@ public class MainActivity extends AppCompatActivity {
             for (List<TextBlock> sentence : blocks) {
                 JSONArray inner = new JSONArray();
                 for (TextBlock block : sentence) {
-                    JSONObject object = new JSONObject(); object.put("o", block.original); object.put("c", block.current); object.put("mc", block.modelCorrected); object.put("m", block.isMutable); object.put("f", block.conf); object.put("t", block.type); object.put("u", block.userModified); if (block.exp != null && !block.exp.isEmpty()) object.put("exp", block.exp); inner.put(object);
+                    JSONObject object = new JSONObject(); object.put("o", block.original); object.put("c", block.current); object.put("mc", block.modelCorrected); object.put("m", block.isMutable); object.put("f", block.conf); object.put("t", block.type); object.put("u", block.userModified); if (block.exp != null && !block.exp.isEmpty()) object.put("exp", block.exp); if (!block.restoreGroup.isEmpty()) object.put("rg", block.restoreGroup); inner.put(object);
                 }
                 outer.put(inner);
             }
@@ -4713,7 +4800,7 @@ public class MainActivity extends AppCompatActivity {
             for (int i = 0; i < outer.length(); i++) {
                 JSONArray inner = outer.getJSONArray(i); List<TextBlock> sentence = new ArrayList<>();
                 for (int j = 0; j < inner.length(); j++) {
-                    JSONObject object = inner.getJSONObject(j); TextBlock block = new TextBlock(object.getString("o"), object.getString("c"), object.getBoolean("m"), (float) object.getDouble("f"), object.getInt("t")); block.modelCorrected = object.getString("mc"); block.userModified = object.getBoolean("u"); block.exp = object.optString("exp", ""); sentence.add(block);
+                    JSONObject object = inner.getJSONObject(j); TextBlock block = new TextBlock(object.getString("o"), object.getString("c"), object.getBoolean("m"), (float) object.getDouble("f"), object.getInt("t")); block.modelCorrected = object.getString("mc"); block.userModified = object.getBoolean("u"); block.exp = object.optString("exp", ""); block.restoreGroup = object.optString("rg", ""); sentence.add(block);
                 }
                 result.add(sentence);
             }
@@ -7246,7 +7333,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；仅运行系统内置的错词库和规则。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.72、地0.72、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；仅运行系统内置的错词库和规则。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.72、地0.72、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -8018,24 +8105,39 @@ public class MainActivity extends AppCompatActivity {
 
     private void showEditDialog(TextBlock block) {
         if (isManuallyEditedOut) { AppToast.show(this, "文本已手动编辑，无法使用还原。请长按进入便签模式修改。", Toast.LENGTH_LONG); return; }
-        if (block.type == 1) {
-            String[] choices = "做作".contains(block.original) ? new String[]{"做","作"} : new String[]{"的","地","得"};
-            String[] options=Arrays.copyOf(choices,choices.length+2); options[choices.length]="还原为原字 ("+block.original+")"; options[choices.length+1]="错改？点击这里加入白名单";
-            AlertDialog dialog = buildEditChoiceDialog(block, options, choices.length + 1, (d, which) -> {
-                if (which == choices.length+1) { jumpToWhitelistFromCorrection(); return; }
-                String choice = which < choices.length ? choices[which] : block.original;
-                block.userModified = !choice.equals(block.modelCorrected); block.current = choice; renderFinalBlocks(); HistoryStore.saveBlocks(this, lastSavedHistoryFileId, allSentencesBlocks);
-            });
-            dialog.show();
-        } else {
-            String[] options = {"采用修改 (" + block.modelCorrected + ")", "还原 (" + block.original + ")", "错改？点击这里加入白名单"};
-            AlertDialog dialog = buildEditChoiceDialog(block, options, 2, (d, which) -> {
-                if (which == 2) { jumpToWhitelistFromCorrection(); return; }
-                if (which == 0) { block.current = block.modelCorrected; block.userModified = false; }
-                else { block.current = block.original; block.userModified = true; }
-                renderFinalBlocks(); HistoryStore.saveBlocks(this, lastSavedHistoryFileId, allSentencesBlocks);
-            });
-            dialog.show();
+        boolean model = block.type == 1;
+        String[] choices = model
+                ? ("做作".contains(block.original) ? new String[]{"做","作"} : new String[]{"的","地","得"})
+                : new String[]{"采用修改 (" + block.modelCorrected + ")"};
+        String[] options = Arrays.copyOf(choices, choices.length + 3);
+        int restore = choices.length, restoreAll = restore + 1, whitelist = restore + 2;
+        options[restore] = (model ? "还原为原字 (" : "还原 (") + block.original + ")";
+        options[restoreAll] = "还原全部此类修改";
+        options[whitelist] = "错改？点击这里加入白名单";
+        buildEditChoiceDialog(block, options, whitelist, (d, which) -> {
+            if (which == whitelist) { jumpToWhitelistFromCorrection(); return; }
+            if (which == restoreAll) {
+                restoreMatchingCorrections(allSentencesBlocks, block);
+            } else {
+                block.current = which == restore ? block.original : (model ? choices[which] : block.modelCorrected);
+                block.userModified = which == restore || !block.current.equals(block.modelCorrected);
+            }
+            renderFinalBlocks();
+            HistoryStore.saveBlocks(this, lastSavedHistoryFileId, allSentencesBlocks);
+            if (which == restoreAll) AppToast.show(this, "全文此类修改已还原。", Toast.LENGTH_SHORT);
+        }).show();
+    }
+
+    static void restoreMatchingCorrections(List<List<TextBlock>> sentences, TextBlock selected) {
+        String selectedValue = selected.current.equals(selected.original) ? selected.modelCorrected : selected.current;
+        for (List<TextBlock> sentence : sentences) {
+            for (TextBlock block : sentence) {
+                if (block.type == 1 && !block.current.equals(selectedValue)) continue;
+                if (selected.sameCorrection(block)) {
+                    block.current = block.original;
+                    block.userModified = true;
+                }
+            }
         }
     }
 
