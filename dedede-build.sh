@@ -4292,7 +4292,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(各位|诸位|全体|所有)([ \\u3000]*(?:来宾|嘉宾|领导|老师|同学|朋友|专家|代表|家长|观众|员工|职工|学生))(们)", new String[][]{{null, "", "语义重复"}});
             addRule("(我的|我们的|自己的)([ \\u3000]*)(拙见|拙作|拙笔|寒舍|犬子|家父|家母|家兄|舍弟)", new String[][]{{"", null, "成分冗余"}});
             addRule("(超过|高于|多于|大于|(?<!附)近)([ \\u3000]*[0-9零〇一二两三四五六七八九十百千万亿]+[ \\u3000]*)(多|余|来)(?=[个人名位只条头辆部台口把本次场件张岁年月日天米斤克吨元])", new String[][]{{null, "", "重复啰嗦"}});
-            addRule("(?<![目有标打之])(的)([ \\u3000]*)(的)(?!确|喀)", new String[][]{{null, "", ""}});
+            addRule("(?<![目有标打之])(的)([ \\u3000]*)(的)(?!确|喀|哥|姐|士)", new String[][]{{null, "", ""}});
             addRule("(出于[^，,。；;！？!?：:\\n]{1,15}?)()(的原因)(?=的决定)", new String[][]{{null, "", "语义重复"}});
 
             // ==========================================
@@ -10539,6 +10539,41 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 词 肆气
 词 默出来
 词 正趴
+词 冀南
+词 氨制冷
+词 涉氨
+词 煤飞色舞
+词 市长协会
+词 返城车流
+词 全城直播
+词 冷眼低看
+词 堤高
+词 下堤群众
+词 花垣
+词 地税局
+词 神晶炮
+词 神主
+词 神王
+词 剑鞘
+词 破鞘
+词 安危
+词 亚大地区
+词 踏出房门
+词 君上清明
+词 火光燎天
+词 不以为异
+词 滴溜溜
+词 低沉又浑厚
+词 被围了
+词 寂然无语
+词 匕首
+词 虎族勇士
+词 凿船
+词 灵蛇诀
+词 法诀
+词 道帝境界
+词 支气管癌
+词 胃窦癌
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
