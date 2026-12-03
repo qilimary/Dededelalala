@@ -46,8 +46,8 @@ android {
         applicationId "com.app.dededi.pte"
         minSdk 24
         targetSdk 36
-        versionCode 48
-        versionName "4.8"
+        versionCode 50
+        versionName "5.0"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags ""; arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -89,6 +89,8 @@ mkdir -p "app"
 cat > "app/proguard-rules.pro" <<'DEDEDE_SOURCE_EOF'
 -keep class org.pytorch.** { *; }
 -keep class com.facebook.jni.** { *; }
+-keepclassmembers class com.app.dedede.PinyinRefiner { native <methods>; }
+-keepnames class com.app.dedede.PinyinRefiner
 -keepclasseswithmembers class * { native <methods>; }
 -keep class com.app.dedede.NativeSecurity { *; }
 
@@ -170,8 +172,8 @@ mkdir -p "app/src/main/cpp"
 cat > "app/src/main/cpp/CMakeLists.txt" <<'DEDEDE_SOURCE_EOF'
 cmake_minimum_required(VERSION 3.10.2)
 project("dedede")
-add_library(dedede SHARED native-lib.cpp key-part-a.cpp key-part-b.cpp)
-target_compile_features(dedede PRIVATE cxx_std_11)
+add_library(dedede SHARED pinyin_jni.cpp native-lib.cpp key-part-a.cpp key-part-b.cpp)
+target_compile_features(dedede PRIVATE cxx_std_17)
 target_compile_options(dedede PRIVATE -O2 -fvisibility=hidden -ffunction-sections -fdata-sections)
 find_library(log-lib log)
 target_link_libraries(dedede ${log-lib} android -Wl,--gc-sections)
@@ -706,6 +708,7 @@ final class TermMatcher {
     private static final String SHAPE = "未末晴睛己已戊戌祎袆汨汩晏宴钧钓玮玫";
     private static final String DOCUMENT_TERM="正文术语复现";
     private static final int DOCUMENT_TERM_DISTANCE=2500;
+    private static final int MAX_NAME_LENGTH=10, MAX_NAME_PART=5;
     private static final String TERM = "术语同音纠错", ENTITY = "正文实体一致性";
     static final String SUSPECTED_TYPO = "疑似错别字";
     private final char[][] sounds = new char[65536][];
@@ -1042,6 +1045,16 @@ final class TermMatcher {
     private static boolean before(String s,int at,String[] choices){for(String w:choices)if(at>=w.length()&&s.startsWith(w,at-w.length()))return true;return false;}
     private static boolean after(String s,int at,String[] choices){for(String w:choices)if(s.startsWith(w,at))return true;return false;}
     private static boolean nameChar(char c){return han(c)||c=='·';}
+    private static boolean validName(String s,int start,int end){
+        if(end-start<2||end-start>MAX_NAME_LENGTH)return false;
+        int run=0;
+        for(int i=start;i<end;i++){
+            char c=s.charAt(i);
+            if(han(c)){if(++run>MAX_NAME_PART)return false;}
+            else if(c=='·'&&run>0)run=0;else return false;
+        }
+        return run>0;
+    }
     private static boolean nameCharAt(String s,int i){return i<s.length()&&nameChar(s.charAt(i));}
     private static boolean edge(String s,int at){return at<0||at>=s.length()||(!han(s.charAt(at))&&!Character.isLetterOrDigit(s.charAt(at))&&s.charAt(at)!='_');}
     private static int diff(String s,int at,String word){
@@ -1083,6 +1096,9 @@ final class TermMatcher {
         final Map<String,List<List<Mention>>> groups=new HashMap<>();
     }
     List<Hit> collect(String s,boolean[] custom,boolean[] exact,boolean[] literal,BooleanSupplier cancelled){
+        return collect(s,custom,exact,literal,cancelled,null);
+    }
+    List<Hit> collect(String s,boolean[] custom,boolean[] exact,boolean[] literal,BooleanSupplier cancelled,BitSet personProtection){
         if(s.length()<3)return Collections.emptyList();
         Scan doc=new Scan();
         for(int i=0;i<s.length();i++){
@@ -1097,6 +1113,7 @@ final class TermMatcher {
         doc.hits.removeIf(h->(doc.occupied.get(h.change)&&(!h.reason.equals(EXTRA)||h.change==h.end-1||doc.occupied.get(h.change+1)))||!hasTermEvidence(s,h,doc));
         for(Map.Entry<String,List<List<Mention>>> g:doc.groups.entrySet())resolve(s,g.getValue(),doc.hits,g.getKey().charAt(0));
         vetoPaired(s,doc.hits);
+        if(personProtection!=null)protectPeople(s,doc.people,personProtection,cancelled);
         List<Hit> reviews=new ArrayList<>();
         doc.hits.removeIf(h->{if(!h.reason.equals(SUSPECTED_TYPO))return false;reviews.add(h);return true;});
         if(!doc.toneHits.isEmpty()){
@@ -1219,13 +1236,13 @@ final class TermMatcher {
             boolean intro=marker.kind==INTRO_MARK;int start=offset+marker.text.length();
             if(intro&&start<s.length()&&"“「『".indexOf(s.charAt(start))>=0)start++;
             if(start>=s.length()||!han(s.charAt(start)))return;
-            int end=start+1;while(end<s.length()&&end<start+24&&nameChar(s.charAt(end)))end++;
+            int end=start+1;while(end<s.length()&&end<start+MAX_NAME_LENGTH&&nameChar(s.charAt(end)))end++;
             if(end-start>=2&&!nameCharAt(s,end)&&edge(s,end))mention(doc,s,start,end,true,intro,intro?"":marker.text,custom,exact,literal);
             return;
         }
         boolean person=marker.kind==ACTION_MARK;int stop=offset;
         int weakStart=-1;
-        for(int length=1;length<=(person?24:4);length++){
+        for(int length=1;length<=(person?MAX_NAME_LENGTH:4);length++){
             int start=stop-length;
             if(start<0)break;
             char ch=s.charAt(start);
@@ -1244,6 +1261,7 @@ final class TermMatcher {
             mention(doc,s,weakStart,end,false,false,"",custom,exact,literal);
     }
     private void mention(Scan doc,String s,int start,int end,boolean person,boolean intro,String role,boolean[] custom,boolean[] exact,boolean[] literal){
+        if(person&&!validName(s,start,end))return;
         if(intro)doc.occupied.set(start,end);
         boolean label=start>0&&end<s.length()&&"“「『".indexOf(s.charAt(start-1))>=0
             &&"“「『".indexOf(s.charAt(start-1))=="”」』".indexOf(s.charAt(end))&&before(s,start-1,INTRO);
@@ -1307,6 +1325,39 @@ final class TermMatcher {
             hits.removeIf(h->(h.reason.equals(ENTITY)||h.reason.equals(SUSPECTED_TYPO))&&(paired.contains(h.value)||
                 paired.contains(s.substring(h.start,h.end))||pairedShapes.contains(shapeKey(h.value))));
     }
+    private static void protectPeople(String text,Map<String,List<Mention>> people,BitSet mask,BooleanSupplier cancelled){
+        for(Map.Entry<String,List<Mention>> e:people.entrySet()){
+            if(cancelled.getAsBoolean())return;
+            boolean intro=false;String role=null;int first=-1;boolean twoRoles=false;
+            for(Mention m:e.getValue()){
+                intro|=m.intro;
+                if(!m.role.isEmpty()){if(role==null){role=m.role;first=m.start;}else if(first!=m.start&&!role.equals(m.role))twoRoles=true;}
+            }
+            if(!intro&&!twoRoles){if(role!=null)protectRepeated(text,e.getKey(),e.getValue(),mask,cancelled);continue;}
+            String name=e.getKey();int prev=-1;
+            for(int at=text.indexOf(name);at>=0;at=text.indexOf(name,at+name.length())){
+                if(cancelled.getAsBoolean())return;
+                if(prev>=0&&at-prev<=DOCUMENT_TERM_DISTANCE){mask.set(prev,prev+name.length());mask.set(at,at+name.length());}
+                prev=at;
+            }
+        }
+    }
+    private static void protectRepeated(String text,String name,List<Mention> mentions,BitSet mask,BooleanSupplier cancelled){
+        ArrayList<Integer> positions=new ArrayList<>();
+        for(int at=text.indexOf(name);at>=0;at=text.indexOf(name,at+name.length()))positions.add(at);
+        if(positions.size()<4)return;
+        for(Mention m:mentions){
+            if(cancelled.getAsBoolean())return;
+            if(m.role.isEmpty())continue;
+            int lo=Collections.binarySearch(positions,Math.max(0,m.start-DOCUMENT_TERM_DISTANCE));if(lo<0)lo=-lo-1;
+            int hi=Collections.binarySearch(positions,m.start+DOCUMENT_TERM_DISTANCE+1);if(hi<0)hi=-hi-1;
+            if(hi-lo<4)continue;
+            HashSet<Character> left=new HashSet<>(),right=new HashSet<>();
+            for(int j=lo;j<hi;j++){int x=positions.get(j),y=x+name.length();left.add(x==0?'\0':text.charAt(x-1));right.add(y==text.length()?'\0':text.charAt(y));}
+            if(left.size()<3||right.size()<3)continue;
+            for(int j=lo;j<hi;j++){int x=positions.get(j);mask.set(x,x+name.length());}
+        }
+    }
     private static boolean occursAtLeastFourTimes(String text,String name){
         int at=0;
         for(int count=0;count<4;count++){
@@ -1325,6 +1376,9 @@ final class TermMatcher {
             if(few.size()>2)continue;
             for(List<Mention> many:variants){
                 if(few==many||many.size()<few.size())continue;
+                if(few.get(0).person){
+                    resolvePerson(text,few,many,hits,shape,near);continue;
+                }
                 boolean named=false;for(Mention m:many)named|=m.intro;
                 if(few.size()==2&&(!named||many.size()<6))continue;
                 boolean admissible=true;
@@ -1352,6 +1406,33 @@ final class TermMatcher {
                 }
                 if(admissible)for(Mention rare:few)hits.add(new Hit(rare.start,canon,d,ENTITY));
             }
+        }
+    }
+    private void resolvePerson(String text,List<Mention> few,List<Mention> many,List<Hit> hits,boolean shape,boolean near){
+        for(Mention m:few)if(m.intro)return;
+        String canon=many.get(0).name;int d=diff(canon,0,few.get(0).name);
+        if(d<0||near&&share(sounds[canon.charAt(d)],sounds[few.get(0).name.charAt(d)]))return;
+        for(Mention rare:few){
+            int count=0;boolean named=false,role=false,twoRoles=false;String firstRole=null;
+            for(Mention m:many){
+                if(Math.abs(m.start-rare.start)>DOCUMENT_TERM_DISTANCE)continue;
+                count++;named|=m.intro;
+                if(!m.role.isEmpty()){
+                    role|=m.role.equals(rare.role);
+                    if(firstRole==null)firstRole=m.role;else if(!firstRole.equals(m.role))twoRoles=true;
+                }
+            }
+            if(count<few.size()||few.size()==2&&(!named||count<6))continue;
+            boolean crossRole=!shape&&few.size()==1&&canon.length()>=3&&d>0&&
+                BAD_STEM.indexOf(canon.charAt(0))<0&&!rare.role.isEmpty()&&twoRoles;
+            if(crossRole&&!near&&count<4){
+                int raw=0,limit=Math.min(text.length()-canon.length(),rare.start+DOCUMENT_TERM_DISTANCE);
+                for(int at=text.indexOf(canon,Math.max(0,rare.start-DOCUMENT_TERM_DISTANCE));at>=0&&at<=limit;at=text.indexOf(canon,at+canon.length()))if(++raw>=4)break;
+                crossRole=raw>=4;
+            }
+            if(near&&!crossRole)continue;
+            if(shape&&(!named||count<4||!role)||!named&&(count<2||canon.length()==2&&count<3||!role&&!crossRole))continue;
+            hits.add(new Hit(rare.start,canon,d,ENTITY));
         }
     }
 }
@@ -1611,7 +1692,21 @@ public final class CorrectionCore {
                 orig+=block.original.length();pos=end;
             }
         }
-        termHits=TermMatcher.get().collect(projected,projectedCustom,projectedExact,projectedLiteral,()->listener!=null&&listener.isCancelled());
+        java.util.BitSet projectedPeople=new java.util.BitSet();
+        termHits=TermMatcher.get().collect(projected,projectedCustom,projectedExact,projectedLiteral,()->listener!=null&&listener.isCancelled(),projectedPeople);
+        java.util.BitSet people=new java.util.BitSet();
+        if(!projectedPeople.isEmpty()){
+            int pp=0;
+            for(int k=0;k<stage.size();k++){
+                int orig=stageStarts[k];
+                for(MainActivity.TextBlock block:stage.get(k)){
+                    int end=pp+block.current.length();
+                    if(block.type==0&&!block.isMutable&&block.current.equals(block.original))
+                        for(int p=projectedPeople.nextSetBit(pp);p>=0&&p<end;p=projectedPeople.nextSetBit(p+1))people.set(orig+p-pp);
+                    orig+=block.original.length();pp=end;
+                }
+            }
+        }
         int projectedStart=0;
         for(int stageIndex=0;stageIndex<stage.size();stageIndex++){
             if (listener != null && listener.isCancelled()) return null;
@@ -1634,6 +1729,7 @@ public final class CorrectionCore {
                     hasDictionaryCorrection, simpleGrammar ? Arrays.copyOfRange(blockedAll,sentenceStart,sentenceEnd) : null,
                     simpleGrammar ? Arrays.copyOfRange(exactAll,sentenceStart,sentenceEnd) : null, originalStart==sentenceStart, listener);
             if (intermediate == null) return null;
+            intermediate=PinyinRefiner.apply(intermediate,originalStart,customAll,exactAll,literals,people);
             int originalPosition = originalStart;
             for (MainActivity.TextBlock block : intermediate) {
                 if (block.isMutable) {
@@ -1784,7 +1880,7 @@ public final class CorrectionCore {
         if (end == text.length()) return true;
         char next = text.charAt(end);
         if (next == '题' && end+1 < text.length() && ".．".indexOf(text.charAt(end+1)) >= 0) return false;
-        if ("十百千万亿零〇％%‰".indexOf(next) >= 0) return false;
+        if ("十百千万亿零〇％%‰届名位集轮期季局组".indexOf(next) >= 0) return false;
         if ("．.、，,：:/／-－~～—至到".indexOf(next) >= 0) {
             int p = end+1;
             while (p < text.length() && Character.isWhitespace(text.charAt(p))) p++;
@@ -2032,7 +2128,7 @@ public final class CorrectionCore {
         String value = text.substring(start, end);
         blocks.add(new MainActivity.TextBlock(value, value, false, 0f, 0));
     }
-    private static void appendNormalText(List<MainActivity.TextBlock> blocks, String text) {
+    static void appendNormalText(List<MainActivity.TextBlock> blocks, String text) {
         int runStart = 0;
         for (int i = 0; i < text.length(); i++) {
             if (!isTarget(text.charAt(i))) continue;
@@ -4482,8 +4578,6 @@ public class MainActivity extends AppCompatActivity {
             addRule("(?<![第初])(一(?=、二)|[二两](?=、三)|三(?=、[四五])|四(?=、五)|五(?=、六)|六(?=、七)|七(?=、八)|八(?=、九)|九(?=、十))()(、)(?=[一二三四五六七八九十][十百千万亿]?[多余来几]?[个只次天年岁人位部台辆家元米斤倍成](?!级))", new String[][]{{null, "", "概数连用不用顿号"}});
             // 行首括号序号后不加冗余点号（限定行首且后接汉字，避免误伤句中“方案（1），……”及“（一）、（二）”）。
             addRule("(?<![^\\n])([ 　]*[（(][一二三四五六七八九十百0-9]+[）)])()([、，．.])(?=[ 　]*[\\u4E00-\\u9FFF])", new String[][]{{null, "", "括号序号后不加点号"}});
-            // 并列书名号或引号间通常不用顿号。
-            addRule("([》”])()(、)(?=[《“])", new String[][]{{null, "", "并列书名号或引号间通常不用顿号"}});
             // “渡过/度过”宾语搭配：时间用“度过”，难关/危机用“渡过”。
             addRule("(渡过)((?:了)?[ 　]*(?:[一二三四五六七八九十百千万两几多]?[个段次年天月周日]?[的美好愉快漫长幸福痛苦难忘快乐平淡充实短暂]{0,6}))(童年|少年|青年|晚年|余生|一生|岁月|时光|时间|日子|假期|暑假|寒假|周末|佳节|节日|春节|中秋|国庆|生日|夜晚|良宵|春秋|光阴)", new String[][]{{"度过", null, "搭配不当"}});
             addRule("(度过)((?:了)?[ 　]*(?:这|那|一|两|几|多|各)?[个道场次]?)(难关|危机|劫难|险关)", new String[][]{{"渡过", null, "搭配不当"}});
@@ -4495,7 +4589,7 @@ public class MainActivity extends AppCompatActivity {
     public static final String NUMS = "一二两三四五六七八九十百千万这那几某";
     public static final String KNOWN_QUANTS = "个只条头匹辆部台口尾座把本名位";
     // 保留仍会误改的词汇；仅在两种量化均通过独立上下文回归后移除保护。
-    public static final String[] IGNORE_WORDS = {"得意", "工作", "怎的", "觉得", "拍立得", "打的", "别地", "佛得角", "安的列斯", "的卢", "地王", "地素时尚", "地基", "地高辛", "地氯雷他定", "地诺孕素", "地尔硫卓", "地奥司明", "地芬尼多", "地拉罗司", "得空", "得耳布尔", "大地", "地窝堡", "地峡", "地热", "得梅因", "得力", "得势", "得名", "得志", "得陇望蜀", "地屈孕酮", "地特胰岛素", "得手", "海得拉巴", "地蚕", "地表", "地籍", "地标", "取得", "难得", "地黄", "地耳", "地被菊", "地磁", "枪的扳机", "枪的板机", "挠的人", "被更狠地惩罚","一如既往地","粗糙的大","出声的笑","淡然的笑"};
+    public static final String[] IGNORE_WORDS = {"溢出的位", "简单的调用", "大的变故", "了解的了", "叫作", "何以得之", "刻毒地", "毫无挂念地", "换作", "动作顿", "后墙的表", "笑嘻嘻的。", "眨巴眨巴的。", "近得能", "烫得原地", "短暂得如同", "疑惑地“", "又开始作了", "得意", "工作", "怎的", "觉得", "拍立得", "打的", "别地", "佛得角", "安的列斯", "的卢", "地王", "地素时尚", "地基", "地高辛", "地氯雷他定", "地诺孕素", "地尔硫卓", "地奥司明", "地芬尼多", "地拉罗司", "得空", "得耳布尔", "大地", "地窝堡", "地峡", "地热", "得梅因", "得力", "得势", "得名", "得志", "得陇望蜀", "地屈孕酮", "地特胰岛素", "得手", "海得拉巴", "地蚕", "地表", "地籍", "地标", "取得", "难得", "地黄", "地耳", "地被菊", "地磁", "枪的扳机", "枪的板机", "挠的人", "被更狠地惩罚","一如既往地","粗糙的大","出声的笑","淡然的笑"};
     public static final String[] WHITE_LIST = {};
 
     public static boolean isSafeCharAfterNoun(char c) {
@@ -7333,7 +7427,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；仅运行系统内置的错词库和规则。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.72、地0.72、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.72、地0.72、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -9465,9 +9559,994 @@ python3 encrypt.py
 mkdir -p app/src/main/assets app/src/main/res/mipmap-xxxhdpi
 cp generated_security/GeneratedSecuritySeed.java app/src/main/java/com/app/dedede/
 cp generated_security/key-part-a.cpp generated_security/key-part-b.cpp app/src/main/cpp/
+pinyin_asset=app/src/main/assets/pinyin_lm.dat
+cat > ".ci/fetch_pinyin_model.py" <<'DEDEDE_SOURCE_EOF'
+"""Build-time-only acquisition of the pinned six-order Q10 model."""
+from pathlib import Path
+import argparse
+import hashlib
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+FILE_ID = '1oOORTJZKvPFuN0_0nuWRRkf6QxAxCtXc'
+SHA256 = '5d4bae09109e5c6f7651f6d87a06a4a731f10458e80ef8558ed1c9423848f761'
+SIZE = 94516533
+
+
+def valid(path):
+    if not path.is_file() or path.stat().st_size != SIZE:
+        return False
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest() == SHA256
+
+
+def publish(inputs, destination):
+    """Accept only the expected bytes, and replace destination atomically."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix='.pinyin-', delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            size = 0
+            for stream in inputs:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    size += len(block)
+                    if size > SIZE:
+                        raise ValueError('统计模型大小超出预期')
+                    out.write(block)
+            out.close()
+            if not valid(temporary):
+                raise ValueError('统计模型 SHA-256 或长度不匹配，请核对云盘文件版本')
+            os.replace(temporary, destination)
+        finally:
+            out.close()
+            temporary.unlink(missing_ok=True)
+
+
+def install_file(source, destination):
+    # Support the original raw Q10 model or the official one-model ZIP.
+    # Never extract archive paths to disk. Limit decompressed bytes and verify the model.
+    if valid(source):
+        with source.open('rb') as stream:
+            publish([stream], destination)
+        return
+    if zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source) as archive:
+            matches = [entry for entry in archive.infolist() if not entry.is_dir() and entry.file_size == SIZE]
+            if len(matches) != 1:
+                raise ValueError('ZIP 中应恰好包含一个长度为 94,516,533 字节的模型文件')
+            with archive.open(matches[0]) as stream:
+                publish([stream], destination)
+        return
+    raise ValueError('下载内容不是指定 Q10 模型或其 ZIP 压缩包')
+
+
+def fetch(repo, output):
+    cache = repo / '.model-cache-pte' / 'pinyin_lm.dat'
+    if valid(output):
+        print('统计模型已校验:', output)
+        return
+    if not valid(cache):
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        # Optional migration from a prior checkout; no model is required in Git.
+        old = repo / 'pinyin_lm.dat'
+        parts = [repo / ('pinyin_lm.%03d' % i) for i in range(1, 5)]
+        if valid(old):
+            install_file(old, cache)
+        elif all(p.is_file() for p in parts):
+            from contextlib import ExitStack
+            try:
+                with ExitStack() as stack:
+                    publish([stack.enter_context(part.open('rb')) for part in parts], cache)
+            except ValueError as error:
+                print('旧分片校验不通过，将改为云盘下载:', error, file=sys.stderr)
+        if not valid(cache):
+            # gdown is already used by the existing Android/Windows HCAM builds.
+            if importlib.util.find_spec('gdown') is None:
+                subprocess.run([sys.executable, '-m', 'pip', 'install', 'gdown==5.2.0'], check=True)
+            import gdown
+            errors = []
+            for attempt in range(1, 4):
+                try:
+                    with tempfile.TemporaryDirectory(prefix='dedede-pinyin-', dir=cache.parent) as work:
+                        downloaded = Path(work) / 'model.download'
+                        gdown.download(id=FILE_ID, output=str(downloaded), quiet=False, use_cookies=False)
+                        if not downloaded.is_file():
+                            raise OSError('Google Drive 未返回模型文件')
+                        install_file(downloaded, cache)
+                    break
+                except Exception as error:
+                    errors.append(str(error))
+                    if attempt < 3:
+                        time.sleep(10 * attempt)
+            if not valid(cache):
+                raise RuntimeError('统计模型下载或校验失败：' + '; '.join(errors))
+    install_file(cache, output)
+    print('统计模型已就绪:', output, SHA256)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    args = parser.parse_args()
+    fetch(args.repo.resolve(), args.output.resolve())
+DEDEDE_SOURCE_EOF
+python3 .ci/fetch_pinyin_model.py --repo . --output "$pinyin_asset"
+cat > "app/src/main/java/com/app/dedede/PinyinRefiner.java" <<'DEDEDE_PINYIN_EOF'
+package com.app.dedede;
+
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+final class PinyinRefiner {
+  private static volatile long handle;
+  private static List<String> words = Collections.emptyList();
+  private static synchronized long engine(Context ctx) throws IOException {
+    if (handle != 0) return handle;
+    System.loadLibrary("dedede");
+    StringBuilder pairs = new StringBuilder();
+    ArrayList<String> exact = new ArrayList<>();
+    try (BufferedReader r = new BufferedReader(new InputStreamReader(
+             ctx.getAssets().open("pinyin_protect.txt"), StandardCharsets.UTF_8))) {
+      for (String row; (row = r.readLine()) != null;) {
+        if (row.startsWith("词 ") && row.length() > 2)
+          exact.add(row.substring(2));
+        if (row.startsWith("对 ") && row.length() == 4)
+          pairs.append(row.substring(2));
+      }
+    }
+    String pinyin = SecureAsset.readUtf8(ctx, "sys_pinyin.dat");
+    if (pinyin == null || pinyin.indexOf('\t') < 0)
+      throw new IOException("拼音库读取失败");
+    try (AssetFileDescriptor fd = ctx.getAssets().openFd("pinyin_lm.dat")) {
+      long h = openModel(fd.getParcelFileDescriptor().getFd(), fd.getStartOffset(), fd.getLength(),
+          pinyin.getBytes(StandardCharsets.UTF_8), pairs.toString());
+      if (h == 0)
+        throw new IOException("拼音模型加载失败");
+      words = Collections.unmodifiableList(exact);
+      handle = h;
+    }
+    return handle;
+  }
+  // Operate on normal spans only. Existing edits keep their original-text coordinates.
+  static List<MainActivity.TextBlock> apply(List<MainActivity.TextBlock> blocks, int originalStart,
+      boolean[] custom, boolean[] exact, boolean[] literal, BitSet people) throws IOException {
+    int length = 0;
+    for (MainActivity.TextBlock b : blocks) length += b.current.length();
+    if (length == 0)
+      return blocks;
+    StringBuilder buf = new StringBuilder(length);
+    byte[] editable = new byte[length];
+    boolean any = false;
+    int orig = originalStart;
+    for (MainActivity.TextBlock b : blocks) {
+      int start = buf.length();
+      buf.append(b.current);
+      if (b.type == 0 && !b.isMutable && b.current.equals(b.original)) {
+        for (int k = 0; k < b.current.length(); k++) {
+          char ch = b.current.charAt(k);
+          if (ch >= 0x3400 && ch <= 0x9fff && !custom[orig + k] && !exact[orig + k]
+              && !literal[orig + k] && !people.get(orig + k)) {
+            editable[start + k] = 1;
+            any = true;
+          }
+        }
+      }
+      orig += b.original.length();
+    }
+    if (!any)
+      return blocks;
+    long h = handle;
+    if (h == 0) h = engine(DededeApp.context());
+    String text = buf.toString();
+    for (String w : words) {
+      for (int j = text.indexOf(w); j >= 0; j = text.indexOf(w, j + 1))
+        Arrays.fill(editable, j, j + w.length(), (byte) 0);
+    }
+    char[] edits = correct(h, text, editable);
+    if (edits == null)
+      return blocks;
+    ArrayList<MainActivity.TextBlock> result = new ArrayList<>(blocks.size() + 2);
+    int offset = 0;
+    for (MainActivity.TextBlock b : blocks) {
+      int from = 0;
+      for (int k = 0; k < b.current.length(); k++) {
+        if (edits[offset + k] == b.current.charAt(k))
+          continue;
+        if (k > from)
+          CorrectionCore.appendNormalText(result, b.current.substring(from, k));
+        String src = b.current.substring(k, k + 1), dst = String.valueOf(edits[offset + k]);
+        MainActivity.TextBlock change = new MainActivity.TextBlock(src, dst, true, 1f, 2);
+        change.exp = "统计拼音";
+        change.restoreGroup = "拼音统计：" + src + "→" + dst;
+        result.add(change);
+        from = k + 1;
+      }
+      if (from == 0)
+        result.add(b);
+      else if (from < b.current.length())
+        CorrectionCore.appendNormalText(result, b.current.substring(from));
+      offset += b.current.length();
+    }
+    return result;
+  }
+  private static native long openModel(
+      int fd, long offset, long length, byte[] table, String pairs);
+  private static native char[] correct(long h, String text, byte[] editable);
+}
+DEDEDE_PINYIN_EOF
+cat > "app/src/main/cpp/lm.hpp" <<'DEDEDE_PINYIN_EOF'
+#pragma once
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using u8 = uint8_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+template <class T>
+inline T readLE(const u8* p) {
+  T v;
+  memcpy(&v, p, sizeof v);
+  return v;
+}
+inline int width(u64 n) { return n ? 64 - __builtin_clzll(n) : 0; }
+inline u64 align8(u64 n) { return (n + 7) & ~7ULL; }
+inline u64 maskBits(int n) { return (1ULL << n) - 1; }
+inline u32 bits(const u8* p, u64 offset, int n) {
+  return (readLE<u64>(p + (offset >> 3)) >> (offset & 7)) & maskBits(n);
+}
+inline int lowBits(u64 n, u64 m, int cap) {
+  int r = width(m), low = r;
+  int64_t best = 0;
+  for (int c = 1; c <= std::min(r, cap); c++) {
+    auto v = int64_t((m >> (r - c)) * 64) - int64_t(n * c);
+    if (v < best) {
+      best = v;
+      low = r - c;
+    }
+  }
+  return low;
+}
+struct Layer {
+  const u8* nodes = nullptr;
+  const float *p = nullptr, *b = nullptr;
+  const u8* high = nullptr;
+  u32 count = 0, nh = 0;
+  int low = 0, stride = 0;
+  std::vector<u32> coarse;
+};
+struct Model {
+  const u8* data = nullptr;
+  size_t size = 0;
+  int order = 0, wb = 0;
+  Layer a[7];
+  const u8 *uni = nullptr, *vocab = nullptr;
+  u64 quantAt = 0, uniAt = 0;
+  std::vector<std::string> words;
+  const u8* mapping = nullptr;
+  size_t mappingSize = 0;
+  Model(const char* path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) throw std::runtime_error("open LM");
+    struct stat st {};
+    if (fstat(fd, &st)) {
+      close(fd);
+      throw std::runtime_error("LM stat");
+    }
+    try {
+      mapSlice(fd, 0, st.st_size);
+    } catch (...) {
+      close(fd);
+      throw;
+    }
+    close(fd);
+  }
+  Model(int fd, u64 offset, u64 length) { mapSlice(fd, offset, length); }
+  void mapSlice(int fd, u64 offset, u64 length) {
+    struct stat st {};
+    check(fstat(fd, &st) == 0 && st.st_size > 0 && length > 256 &&
+          length <= u64(st.st_size) && offset <= u64(st.st_size) - length);
+    u64 page = sysconf(_SC_PAGESIZE), align = offset - offset % page;
+    size = length;
+    mappingSize = size + offset - align;
+    mapping = (const u8*)mmap(nullptr, mappingSize, PROT_READ, MAP_PRIVATE, fd,
+                              align);
+    if (mapping == MAP_FAILED) throw std::runtime_error("LM mmap");
+    data = mapping + (offset - align);
+    try {
+      parse();
+    } catch (...) {
+      munmap((void*)mapping, mappingSize);
+      throw;
+    }
+  }
+  Model(const Model&) = delete;
+  ~Model() { munmap((void*)mapping, mappingSize); }
+  void check(bool ok) {
+    if (!ok) throw std::runtime_error("invalid Q10 trie");
+  }
+  void parse() {
+    check(!memcmp(data, "mmap lm http://kheafield.com/code format version 5",
+                  49));
+    order = data[88];
+    check(order >= 3 && order <= 6 && data[96] == 5);
+    for (int k = 1; k <= order; k++) {
+      auto n = readLE<u64>(data + 108 + 8 * (k - 1));
+      check(n > 0 && n < (1ULL << 32));
+      a[k].count = n;
+    }
+    wb = width(a[1].count);
+    check(wb <= 16);
+    quantAt = align8(108 + order * 8) + 8ULL * (a[1].count + 1);
+    u64 off = quantAt;
+    check(off + 8 < size && data[off] == 2 && data[off + 1] == 10 &&
+          data[off + 2] == 10);
+    off += 8;
+    for (int k = 2; k <= order; k++) {
+      check(off + 4096 < size);
+      a[k].p = (const float*)(data + off);
+      off += 4096;
+      if (k < order) {
+        check(off + 4096 < size);
+        a[k].b = (const float*)(data + off);
+        off += 4096;
+      }
+    }
+    uniAt = off;
+    uni = data + off;
+    off += 16ULL * (a[1].count + 2);
+    check(off < size && child(1, a[1].count) == a[2].count);
+    for (int k = 2; k <= order; k++) {
+      auto& t = a[k];
+      if (k < order) {
+        check(off + 2 < size && data[off] == 0);
+        t.low = lowBits(t.count, a[k + 1].count, data[off + 1]);
+        t.nh = (a[k + 1].count >> t.low) + 1;
+        t.high = data + align8(off) + 8;
+        off += 15 + 8ULL * t.nh;
+      }
+      t.stride = wb + 10 + (k < order ? 10 + t.low : 0);
+      check(off < size);
+      t.nodes = data + off;
+      if (k < order) {
+        check(t.high + 8ULL * t.nh <= data + size);
+        for (u32 j = 0, h = 0; j <= t.count / 128 + 1; j++) {
+          while (h + 1 < t.nh &&
+                 readLE<u64>(t.high + 8ULL * (h + 1)) <= j * 128)
+            h++;
+          t.coarse.push_back(h);
+        }
+      }
+      off += ((u64(t.count) + 1) * t.stride + 7) / 8 + 8;
+      check(off < size);
+    }
+    vocab = data + off;
+    for (u32 i = 0; i < a[1].count; i++) {
+      size_t n = strnlen((const char*)data + off, size - off);
+      check(n && n <= 16 && off + n < size);
+      words.emplace_back((const char*)data + off, n);
+      off += n + 1;
+    }
+    check(off == size && words[0] == "<unk>");
+  }
+  u32 child(int k, u32 i) const {
+    if (k == 1) return readLE<u64>(uni + i * 16 + 8);
+    auto& t = a[k];
+    u32 l = t.coarse[i / 128], r = t.coarse[i / 128 + 1] + 1;
+    while (l + 1 < r) {
+      u32 m = (l + r) / 2;
+      if (readLE<u64>(t.high + 8 * m) <= i)
+        l = m;
+      else
+        r = m;
+    }
+    return (l << t.low) | bits(t.nodes, u64(i) * t.stride + wb + 20, t.low);
+  }
+  u32 word(int k, u32 i) const {
+    return bits(a[k].nodes, u64(i) * a[k].stride, wb);
+  }
+  u32 code(int k, u32 i) const {
+    auto& t = a[k];
+    return bits(t.nodes, u64(i) * t.stride + wb, k == order ? 10 : 20);
+  }
+  float prob(int k, u32 i) const {
+    if (k == 1) return readLE<float>(uni + 16 * i);
+    return a[k].p[code(k, i) >> (k == order ? 0 : 10)];
+  }
+  float back(int k, u32 i) const {
+    if (k == 1) return readLE<float>(uni + 16 * i + 4);
+    return a[k].b[code(k, i) & 1023];
+  }
+  int find(int k, u32 l, u32 r, u32 w) const {
+    u32 end = r;
+    while (l < r) {
+      u32 m = l + (r - l) / 2;
+      u32 x = word(k, m);
+      if (x < w)
+        l = m + 1;
+      else
+        r = m;
+    }
+    return l != end && word(k, l) == w ? (int)l : -1;
+  }
+};
+DEDEDE_PINYIN_EOF
+cat > "app/src/main/cpp/engine.hpp" <<'DEDEDE_PINYIN_EOF'
+#pragma once
+#include <atomic>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <map>
+#include <sstream>
+
+#include "lm.hpp"
+// A path describes all matched suffixes ending at one character.
+struct Path {
+  int depth = 0;
+  int node[7]{};
+  float bsum[7]{};
+};
+inline uint32_t cp(const std::string& s) {
+  if (s.empty()) return 0;
+  auto* p = (const u8*)s.data();
+  if (s.size() == 1) return p[0];
+  if (s.size() == 2) return ((p[0] & 31) << 6) | (p[1] & 63);
+  if (s.size() == 3)
+    return ((p[0] & 15) << 12) | ((p[1] & 63) << 6) | (p[2] & 63);
+  return 0;
+}
+struct Engine {
+  Model lm;
+  std::vector<uint16_t> candidates;
+  struct Range { u32 begin, sameEnd, end; };
+  std::vector<Range> ranges;
+  uint16_t ids[65536]{};
+  std::vector<uint16_t> chars;
+  std::vector<int16_t> ranks;
+  std::vector<int> dense;
+  int bos = 0, eos = 0;
+  double gain = 4.0, margin = 1.5;
+  static constexpr double differentToneGain = 5.8;
+  std::vector<u32> blockedPairs;
+  bool blocked(int a, int b) const {
+    u32 key = (u32(std::min(a, b)) << 16) | u32(std::max(a, b));
+    return std::binary_search(blockedPairs.begin(), blockedPairs.end(), key);
+  }
+  static constexpr unsigned cacheMask = (1u << 17) - 1;
+  std::unique_ptr<std::atomic<u64>[]> bigramCache;
+  double scoreCeiling = 0;
+  static constexpr int Hot = 640;
+  explicit Engine(const char* fn, const std::string& table) : lm(fn) {
+    initialize(table);
+  }
+  Engine(int fd, u64 offset, u64 size, const std::string& table)
+      : lm(fd, offset, size) {
+    initialize(table);
+  }
+  void initialize(const std::string& table) {
+    bigramCache.reset(new std::atomic<u64>[cacheMask + 1]());
+    double maxBack = 0, maxProb = 0;
+    for (u32 i = 0; i < lm.a[1].count; i++) {
+      maxBack = std::max(maxBack, double(lm.back(1, i)));
+      maxProb = std::max(maxProb, double(lm.prob(1, i)));
+    }
+    for (int k = 2; k <= lm.order; k++)
+      for (int q = 0; q < 1024; q++) {
+        maxProb = std::max(maxProb, double(lm.a[k].p[q]));
+        if (k < lm.order) maxBack = std::max(maxBack, double(lm.a[k].b[q]));
+      }
+    scoreCeiling = maxProb + (lm.order - 1) * maxBack;
+    ranges.resize(lm.a[1].count);
+    chars.resize(lm.a[1].count);
+    ranks.assign(lm.a[1].count, -1);
+    dense.assign(Hot * Hot, -1);
+    for (int i = 0; i < (int)chars.size(); i++) {
+      const auto& s = lm.words[i];
+      if (s == "<s>")
+        bos = i;
+      else if (s == "</s>")
+        eos = i;
+      else if (s != "<unk>") {
+        int c = cp(s);
+        if (c) {
+          ids[c] = i;
+          chars[i] = c;
+        }
+      }
+    }
+    std::vector<int> sorted(chars.size());
+    for (int i = 0; i < (int)sorted.size(); i++) sorted[i] = i;
+    std::sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+      const auto pa = lm.prob(1, a), pb = lm.prob(1, b);
+      return pa == pb ? a < b : pa > pb;
+    });
+    for (int i = 0; i < Hot; i++) ranks[sorted[i]] = i;
+    for (int hi = 0; hi < Hot; hi++) {
+      int w = sorted[hi];
+      for (u32 j = lm.child(1, w); j < lm.child(1, w + 1); j++) {
+        int ri = ranks[lm.word(2, j)];
+        if (ri >= 0) dense[hi * Hot + ri] = j;
+      }
+    }
+    std::vector<bool> common(chars.size());
+    constexpr int commonHanLimit = 6500;
+    int commonCount = 0;
+    for (int word : sorted) {
+      if (chars[word] < 0x3400 || chars[word] > 0x9fff) continue;
+      common[word] = true;
+      if (++commonCount == commonHanLimit) break;
+    }
+    std::vector<std::vector<uint16_t>> groups, syllables;
+    std::vector<unsigned> groupSyllable;
+    std::vector<std::vector<unsigned>> readings(chars.size());
+    std::map<std::string, unsigned> syllableIds;
+    std::istringstream rows(table);
+    std::string line;
+    while (std::getline(rows, line)) {
+      const auto tab = line.find('\t');
+      if (tab == std::string::npos || tab < 2 ||
+          line[tab - 1] < '1' || line[tab - 1] > '5') continue;
+      auto id = syllableIds.emplace(line.substr(0, tab - 1), syllables.size());
+      if (id.second) syllables.emplace_back();
+      const auto syllable = id.first->second;
+      std::vector<uint16_t> group;
+      for (size_t pos = tab + 1; pos < line.size();) {
+        const u8 lead = line[pos];
+        const int bytes = lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4;
+        if (pos + bytes > line.size()) break;
+        const auto ch = cp(line.substr(pos, bytes));
+        pos += bytes;
+        if (ch >= 0x3400 && ids[ch]) group.push_back(ids[ch]);
+      }
+      for (auto word : group) readings[word].push_back(groups.size());
+      group.erase(std::remove_if(group.begin(), group.end(), [&](uint16_t w) { return !common[w]; }), group.end());
+      syllables[syllable].insert(syllables[syllable].end(), group.begin(), group.end());
+      groupSyllable.push_back(syllable);
+      groups.push_back(std::move(group));
+    }
+
+    auto unique = [](auto& v) {
+      std::sort(v.begin(), v.end());
+      v.erase(std::unique(v.begin(), v.end()), v.end());
+    };
+    for (auto& v : syllables) unique(v);
+    // All characters with the same readings can share both candidate ranges.
+    std::map<std::vector<unsigned>, Range> cached;
+    std::vector<uint16_t> same, all;
+    std::vector<unsigned> bases;
+    for (size_t w = 0; w < readings.size(); ++w) {
+      auto& signature = readings[w];
+      unique(signature);
+      if (signature.empty()) continue;
+      auto found = cached.find(signature);
+      if (found != cached.end()) { ranges[w] = found->second; continue; }
+      same.clear(); all.clear(); bases.clear();
+      for (auto g : signature) {
+        same.insert(same.end(), groups[g].begin(), groups[g].end());
+        bases.push_back(groupSyllable[g]);
+      }
+      unique(bases);
+      for (auto k : bases) all.insert(all.end(), syllables[k].begin(), syllables[k].end());
+      unique(same); unique(all);
+      Range range{};
+      range.begin = candidates.size();
+      candidates.insert(candidates.end(), same.begin(), same.end());
+      range.sameEnd = candidates.size();
+      std::set_difference(all.begin(), all.end(), same.begin(), same.end(), std::back_inserter(candidates));
+      range.end = candidates.size();
+      ranges[w] = range;
+      cached.emplace(signature, range);
+    }
+    candidates.shrink_to_fit();
+    // Token spellings have already been converted to UTF-16 lookup tables.
+    std::vector<std::string>().swap(lm.words);
+  }
+  int findRange(int k, int parent, int w, u32 lo, u32 hi) const {
+    if (k != 2) return lm.find(k, lo, hi, w);
+    if (ranks[parent] >= 0 && ranks[w] >= 0)
+      return dense[ranks[parent] * Hot + ranks[w]];
+    u32 key = (u32(parent) << 16) | u32(w);
+    u32 hash = key * 0x9e3779b1U;
+    auto& slot = bigramCache[(hash ^ (hash >> 16)) & cacheMask];
+    u64 cache = slot.load(std::memory_order_relaxed);
+    if (cache && u32(cache >> 32) == key) return int(u32(cache)) - 1;
+    int value = lm.find(k, lo, hi, w);
+    slot.store((u64(key) << 32) | u32(value + 1), std::memory_order_relaxed);
+    return value;
+  }
+  int find(int k, int parent, int w) const {
+    return findRange(k, parent, w, lm.child(k - 1, parent),
+                     lm.child(k - 1, parent + 1));
+  }
+  void push(Path& path, int depth, int node) const {
+    path.depth = depth;
+    path.node[depth] = node;
+    path.bsum[depth] =
+        path.bsum[depth - 1] + (depth < lm.order ? lm.back(depth, node) : 0);
+  }
+  void extend(Path& path, const std::vector<int>& a, int j, int begin) const {
+    int n = std::min(j + 1, lm.order);
+    for (int k = begin; k <= n; k++) {
+      int node = find(k, path.node[k - 1], a[j + 1 - k]);
+      if (node < 0) break;
+      push(path, k, node);
+    }
+  }
+  double score(const Path& curr, int n, const Path& prev, int h) const {
+    int l = std::min(n, curr.depth);
+    h = std::min({h, prev.depth, lm.order - 1});
+    return lm.prob(l, curr.node[l]) +
+           (h >= l ? prev.bsum[h] - prev.bsum[l - 1] : 0);
+  }
+  static bool guard(int a, int b) {
+    auto core = [](int x) {
+      return x == u'的' || x == u'地' || x == u'得' || x == u'做' || x == u'作';
+    };
+    return (core(a) && core(b)) ||
+           ((a == u'暴' || a == u'爆') && (b == u'暴' || b == u'爆'));
+  }
+  // score only the affected span. Once a candidate suffix is absent, all
+  // longer histories containing it are absent, by prefix closure of the trie.
+  void segment(const std::vector<int>& a, const std::vector<u8>& allow, int off,
+               std::vector<uint16_t>& out, bool slow = false) const {
+    int n = a.size();
+    std::vector<Path> orig(n);
+    std::vector<double> origs(n);
+    Path empty;
+    for (int j = 0; j < n; j++) {
+      push(orig[j], 1, a[j]);
+      extend(orig[j], a, j, 2);
+      origs[j] =
+          score(orig[j], lm.order, j ? orig[j - 1] : empty, lm.order - 1);
+    }
+    for (int i = 1; i < n - 1; i++) {
+      int w = a[i];
+      const Range range = ranges[w];
+      if (!allow[i] || range.begin == range.end) continue;
+      int stop = std::min(n, i + lm.order);
+      double base = 0, tail[8] = {};
+      for (int j = i; j < stop; j++) base += origs[j];
+      for (int j = stop - 1; j > i; j--) {
+        int t = j - i;
+        tail[t] =
+            tail[t + 1] + (t > 1 ? score(orig[j], t, orig[j - 1], t - 1) : 0);
+      }
+      u32 rightLo[7]{}, rightHi[7]{};
+      for (int t = 1; i + t < stop; t++)
+        if (orig[i + t].depth >= t) {
+          int p = orig[i + t].node[t];
+          rightLo[t] = lm.child(t, p);
+          rightHi[t] = lm.child(t, p + 1);
+        }
+      double best = 0, second = 0;
+      int winner = w;
+      double threshold = gain;
+      for (u32 ci = range.begin; ci < range.end; ci++) {
+        if (ci == range.sameEnd && winner != w && best >= gain && best - second >= margin &&
+            !guard(chars[w], chars[winner]) && !blocked(chars[w], chars[winner])) break;
+        int c = candidates[ci];
+        if (c == w) continue;
+        Path previous = orig[i - 1];
+        double sum = 0;
+        for (int j = i; j < stop; j++) {
+          int t = j - i;
+          Path cur;
+          if (t == 0) {
+            push(cur, 1, c);
+            extend(cur, a, j, 2);
+          } else {
+            cur = orig[j];
+            cur.depth = std::min(t, cur.depth);
+            int next = cur.depth == t ? findRange(t + 1, cur.node[t], c,
+                                                  rightLo[t], rightHi[t])
+                                      : -1;
+            if (next >= 0) {
+              push(cur, t + 1, next);
+              extend(cur, a, j, t + 2);
+            } else if (!slow) {
+              sum +=
+                  score(cur, cur.depth, previous, lm.order - 1) + tail[t + 1];
+              break;
+            }
+          }
+          sum += score(cur, cur.depth, previous, lm.order - 1);
+          if (!slow && sum + (stop - j - 1) * scoreCeiling - base <
+                           std::max(ci < range.sameEnd ? gain : differentToneGain, best) - margin - 1e-5) {
+            sum = -1e50;
+            break;
+          }
+          previous = cur;
+        }
+        double d = sum - base;
+        if (d > best) {
+          second = best;
+          best = d;
+          winner = c;
+          threshold = ci < range.sameEnd ? gain : differentToneGain;
+        } else
+          second = std::max(second, d);
+      }
+      if (winner != w && best >= threshold && best - second >= margin &&
+          !guard(chars[w], chars[winner]) && !blocked(chars[w], chars[winner]))
+        out[off + i - 1] = chars[winner];
+    }
+  }
+  // Known punctuation is retained. Unknown UTF-16 units bound a run. Supply
+  // five positions of overlap so internal tiles have the same scores as the
+  // original run, including true beginning/end markers.
+  void pass(const uint16_t* text, const u8* allow, int n,
+            std::vector<uint16_t>& out, bool slow) const {
+    for (int i = 0; i < n;) {
+      if (!ids[text[i]]) {
+        i++;
+        continue;
+      }
+      int end = i;
+      while (end < n && ids[text[end]]) end++;
+      for (int begin = i; begin < end; begin += 768) {
+        int limit = std::min(end, begin + 768),
+            left = std::max(i, begin - (lm.order - 1)),
+            right = std::min(end, limit + lm.order - 1);
+        if (std::none_of(allow + begin, allow + limit, [](u8 v) { return v != 0; })) continue;
+        std::vector<int> a;
+        std::vector<u8> mask;
+        a.reserve(right - left + 2);
+        mask.reserve(right - left + 2);
+        a.push_back(bos);
+        mask.push_back(0);
+        for (int j = left; j < right; j++) {
+          a.push_back(ids[text[j]]);
+          mask.push_back(j >= begin && j < limit ? allow[j] : 0);
+        }
+        a.push_back(eos);
+        mask.push_back(0);
+        segment(a, mask, left, out, slow);
+      }
+      i = end;
+    }
+  }
+  void correct(const uint16_t* text, const u8* allow, int n,
+               std::vector<uint16_t>& out, bool slow = false) const {
+    if (n <= 0) { out.clear(); return; }
+    out.assign(text, text + n);
+    pass(text, allow, n, out, slow);
+    const auto first = std::mismatch(out.begin(), out.end(), text).first;
+    if (first == out.end()) return;
+
+    // Only scores within order - 1 positions can change after a substitution.
+    const int radius = lm.order - 1;
+    std::vector<u8> nearby(n, 0);
+    for (int i = int(first - out.begin()); i < n; ++i) {
+      if (out[i] == text[i]) continue;
+      for (int j = std::max(0, i - radius); j < std::min(n, i + radius + 1); ++j)
+        nearby[j] = allow[j] && out[j] == text[j];
+    }
+    if (std::none_of(nearby.begin(), nearby.end(), [](u8 v) { return v != 0; })) return;
+    auto reviewed = out;
+    pass(out.data(), nearby.data(), n, reviewed, slow);
+    out.swap(reviewed);
+  }
+};
+DEDEDE_PINYIN_EOF
+cat > "app/src/main/cpp/pinyin_jni.cpp" <<'DEDEDE_PINYIN_EOF'
+#include <jni.h>
+
+#include <memory>
+
+#include "engine.hpp"
+static void error(JNIEnv* env, const char* msg) {
+  if (!env->ExceptionCheck())
+    env->ThrowNew(env->FindClass("java/io/IOException"), msg);
+}
+extern "C" JNIEXPORT jlong JNICALL Java_com_app_dedede_PinyinRefiner_openModel(
+    JNIEnv* e, jclass, jint fd, jlong off, jlong len, jbyteArray table,
+    jstring pairs) {
+  try {
+    jsize n = e->GetArrayLength(table);
+    std::string text(n, '\0');
+    e->GetByteArrayRegion(table, 0, n, (jbyte*)&text[0]);
+    if (e->ExceptionCheck()) return 0;
+    auto m = std::make_unique<Engine>(fd, off, len, text);
+#ifdef DESKTOP_EVAL
+    if (const char* v = getenv("GAIN")) m->gain = atof(v);
+#endif
+    n = e->GetStringLength(pairs);
+    std::vector<jchar> pair(n);
+    if (n) e->GetStringRegion(pairs, 0, n, pair.data());
+    if (e->ExceptionCheck()) return 0;
+    for (int i = 0; i + 1 < n; i += 2)
+      m->blockedPairs.push_back(u32(std::min(pair[i], pair[i + 1])) << 16 |
+                                std::max(pair[i], pair[i + 1]));
+    std::sort(m->blockedPairs.begin(), m->blockedPairs.end());
+    return reinterpret_cast<jlong>(m.release());
+  } catch (const std::exception& x) {
+    error(e, x.what());
+    return 0;
+  }
+}
+extern "C" JNIEXPORT jcharArray JNICALL
+Java_com_app_dedede_PinyinRefiner_correct(JNIEnv* e, jclass, jlong handle,
+                                          jstring text, jbyteArray mask) {
+  try {
+    const auto* m = reinterpret_cast<const Engine*>(handle);
+    jsize n = e->GetStringLength(text);
+    if (!m || e->GetArrayLength(mask) != n) {
+      error(e, "invalid spelling input");
+      return nullptr;
+    }
+    std::vector<uint16_t> s(n), out;
+    std::vector<u8> allow(n);
+    e->GetStringRegion(text, 0, n, s.data());
+    e->GetByteArrayRegion(mask, 0, n, reinterpret_cast<jbyte*>(allow.data()));
+    if (e->ExceptionCheck()) return nullptr;
+    m->correct(s.data(), allow.data(), n, out);
+    if (out == s) return nullptr;
+    jcharArray res = e->NewCharArray(n);
+    if (res) e->SetCharArrayRegion(res, 0, n, out.data());
+    return res;
+  } catch (const std::exception& x) {
+    error(e, x.what());
+    return nullptr;
+  }
+}
+
+DEDEDE_PINYIN_EOF
+cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
+# 只影响统计拼音层。词为原文精确匹配，对为互相禁止的单字替换。
+对 和或
+对 他她
+对 它他
+对 它她
+对 吋寸
+对 週周
+对 著着
+对 仅近
+对 币幣
+对 绍紹
+对 里裏
+对 罢吧
+对 呵啊
+对 阿啊
+对 时時
+词 执业
+词 急遽
+词 率尔操觚
+词 蟹货
+词 哪个
+词 哪些
+词 哪位
+词 哪儿
+词 哪里
+词 赢利
+词 赢利模式
+词 过渡钩子
+词 转场钩子
+词 父女
+词 父子
+词 要价
+词 禁行
+词 禁飞
+词 转播
+词 转播权
+词 几核
+词 多核
+词 性能核
+词 状态钟
+词 原子钟
+词 专注
+词 姘居
+词 姘上
+词 姘头
+词 模胡
+词 含胡
+词 磕睡
+词 墨斯科
+词 锢疾
+词 瑜儿
+词 雇定
+词 题辞
+词 外国画
+词 腊叶
+词 辈份
+词 委曲求全
+词 科斗
+词 抗倒伏
+词 石矍村
+词 话园小区
+词 李泞玉
+词 浇铸
+词 严阵以待
+词 新台币
+词 港币
+词 纽币
+词 外币
+词 率尔
+词 泄漏机密
+词 打渔
+词 过渡动画
+词 过渡组件
+词 毫无挂念
+词 平空
+词 霎时
+词 当时
+词 此时
+词 老半晌
+词 哪敢
+词 阿呀
+词 匆遽
+词 惟独
+词 笔划
+词 钞写
+词 谓之
+词 阿随
+词 _系统性红班狼疮_
+词 叶赫那拉·清禾
+词 叶赫那拉·青禾
+词 制陶
+词 曝露
+词 星吧克
+词 全佳便利
+词 厚德载雾
+词 自强不吸
+词 中止服务
+词 遍历器
+词 东台（三期）
+词 吱啦
+词 小彰
+词 陈良纲
+词 郑跃声
+词 蔡煌琅
+词 彭抿
+词 卡玫尔
+词 奥洽洛夫
+词 芭斯罗缤
+词 行拘
+词 李栎
+词 刘柠
+词 骁哥
+词 “栎，
+词 「栎，
+词 声音哑
+词 低哑
+词 期中
+词 累成蛆
+词 南瓜酥
+词 肆气
+词 默出来
+词 正趴
+DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
 rm -f app/src/main/assets/sys_idioms.dat
+# Remove a stale generated copy of the retired background image, if present.
+for resource_dir in app/src/main/res/drawable* app/src/main/res/mipmap*; do
+  if [[ -d "$resource_dir" ]]; then rm -f "$resource_dir/lan.png"; fi
+done
 cp app_icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 python3 protect_rules.py
 
