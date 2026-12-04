@@ -9574,9 +9574,9 @@ import tempfile
 import time
 import zipfile
 
-FILE_ID = '1oOORTJZKvPFuN0_0nuWRRkf6QxAxCtXc'
-SHA256 = '5d4bae09109e5c6f7651f6d87a06a4a731f10458e80ef8558ed1c9423848f761'
-SIZE = 94516533
+FILE_ID = '1O1SLmLNXfejrR3T66j9n3fFEuuocgaKu'
+SHA256 = 'e7d7fe567b9c8462c3d088c39f7517a9eaec3e63aacf613d92dd4406e3727d27'
+SIZE = 78774110
 
 
 def valid(path):
@@ -9622,7 +9622,7 @@ def install_file(source, destination):
         with zipfile.ZipFile(source) as archive:
             matches = [entry for entry in archive.infolist() if not entry.is_dir() and entry.file_size == SIZE]
             if len(matches) != 1:
-                raise ValueError('ZIP 中应恰好包含一个长度为 94,516,533 字节的模型文件')
+                raise ValueError('ZIP 中应恰好包含一个长度为 78,774,110 字节的模型文件')
             with archive.open(matches[0]) as stream:
                 publish([stream], destination)
         return
@@ -9836,13 +9836,17 @@ struct Layer {
   const float *p = nullptr, *b = nullptr;
   const u8* high = nullptr;
   u32 count = 0, nh = 0;
-  int low = 0, stride = 0;
+  int low = 0, stride = 0, backBits = 10;
   std::vector<u32> coarse;
+  const u8* backMask=nullptr;
+  const u8* packedBack=nullptr;
+  std::vector<u32> backRank;
 };
 struct Model {
   const u8* data = nullptr;
   size_t size = 0;
   int order = 0, wb = 0;
+  bool sparseBack=true;
   Layer a[7];
   const u8 *uni = nullptr, *vocab = nullptr;
   u64 quantAt = 0, uniAt = 0;
@@ -9901,10 +9905,11 @@ struct Model {
     }
     wb = width(a[1].count);
     check(wb <= 16);
-    quantAt = align8(108 + order * 8) + 8ULL * (a[1].count + 1);
+    quantAt = align8(108 + order * 8);
     u64 off = quantAt;
-    check(off + 8 < size && data[off] == 2 && data[off + 1] == 10 &&
+    check(off + 8 < size && data[off] == 6 && data[off + 1] == 10 &&
           data[off + 2] == 10);
+    sparseBack=true;
     off += 8;
     for (int k = 2; k <= order; k++) {
       check(off + 4096 < size);
@@ -9918,31 +9923,46 @@ struct Model {
     }
     uniAt = off;
     uni = data + off;
-    off += 16ULL * (a[1].count + 2);
+    off += 12ULL * (a[1].count + 2);
     check(off < size && child(1, a[1].count) == a[2].count);
     for (int k = 2; k <= order; k++) {
       auto& t = a[k];
       if (k < order) {
-        check(off + 2 < size && data[off] == 0);
-        t.low = lowBits(t.count, a[k + 1].count, data[off + 1]);
+        check(off + 2 < size && (data[off] == 9 || data[off] == 10));
+        t.backBits = data[off];
+        t.low = data[off + 1];
+        check(t.low <= 31);
         t.nh = (a[k + 1].count >> t.low) + 1;
         t.high = data + align8(off) + 8;
-        off += 15 + 8ULL * t.nh;
+        off += 15 + 4ULL * t.nh;
       }
-      t.stride = wb + 10 + (k < order ? 10 + t.low : 0);
+      t.stride = wb + 10 + (k < order ? (sparseBack ? 0 : 10) + t.low : 0);
       check(off < size);
       t.nodes = data + off;
       if (k < order) {
-        check(t.high + 8ULL * t.nh <= data + size);
+        check(t.high + 4ULL * t.nh <= data + size);
         for (u32 j = 0, h = 0; j <= t.count / 128 + 1; j++) {
           while (h + 1 < t.nh &&
-                 readLE<u64>(t.high + 8ULL * (h + 1)) <= j * 128)
+                 readLE<u32>(t.high + 4ULL * (h + 1)) <= j * 128)
             h++;
           t.coarse.push_back(h);
         }
       }
       off += ((u64(t.count) + 1) * t.stride + 7) / 8 + 8;
       check(off < size);
+      if (sparseBack && k < order) {
+        const u64 blocks=(u64(t.count)+63)/64;
+        check(blocks <= (size-off)/8);
+        t.backMask=data+off;
+        t.backRank.resize(blocks+1);
+        for (u64 j=0;j<blocks;j++)
+          t.backRank[j+1]=t.backRank[j]+__builtin_popcountll(readLE<u64>(t.backMask+8*j));
+        off+=8*blocks;
+        const u64 packedBytes=(u64(t.backRank.back())*t.backBits+7)/8+8;
+        check(packedBytes < size-off);
+        t.packedBack=data+off;
+        off+=packedBytes;
+      }
     }
     vocab = data + off;
     for (u32 i = 0; i < a[1].count; i++) {
@@ -9954,32 +9974,44 @@ struct Model {
     check(off == size && words[0] == "<unk>");
   }
   u32 child(int k, u32 i) const {
-    if (k == 1) return readLE<u64>(uni + i * 16 + 8);
+    if (k == 1) return readLE<u32>(uni + i * 12 + 8);
     auto& t = a[k];
     u32 l = t.coarse[i / 128], r = t.coarse[i / 128 + 1] + 1;
     while (l + 1 < r) {
       u32 m = (l + r) / 2;
-      if (readLE<u64>(t.high + 8 * m) <= i)
+      if (readLE<u32>(t.high + 4ULL * m) <= i)
         l = m;
       else
         r = m;
     }
-    return (l << t.low) | bits(t.nodes, u64(i) * t.stride + wb + 20, t.low);
+    return (l << t.low) | bits(t.nodes, u64(i) * t.stride + wb + (sparseBack ? 10 : 20), t.low);
   }
   u32 word(int k, u32 i) const {
     return bits(a[k].nodes, u64(i) * a[k].stride, wb);
   }
-  u32 code(int k, u32 i) const {
-    auto& t = a[k];
-    return bits(t.nodes, u64(i) * t.stride + wb, k == order ? 10 : 20);
+  u32 probCode(int k,u32 i) const {
+    const auto& t=a[k];
+    return bits(t.nodes,u64(i)*t.stride+wb+((k==order||sparseBack)?0:10),10);
+  }
+  u32 backCode(int k,u32 i) const {
+    const auto& t=a[k];
+    if (!sparseBack) return bits(t.nodes,u64(i)*t.stride+wb,10);
+    const u32 block=i>>6, bit=i&63;
+    const u64 mask=readLE<u64>(t.backMask+8ULL*block);
+    if (!((mask>>bit)&1ULL)) return 0;
+    const u64 below=mask&((1ULL<<bit)-1);
+    return bits(t.packedBack,u64(t.backBits)*(t.backRank[block]+__builtin_popcountll(below)),t.backBits);
+  }
+  u32 code(int k,u32 i) const {
+    return k==order ? probCode(k,i) : (probCode(k,i)<<10)|backCode(k,i);
   }
   float prob(int k, u32 i) const {
-    if (k == 1) return readLE<float>(uni + 16 * i);
-    return a[k].p[code(k, i) >> (k == order ? 0 : 10)];
+    if (k == 1) return readLE<float>(uni + 12 * i);
+    return a[k].p[probCode(k,i)];
   }
   float back(int k, u32 i) const {
-    if (k == 1) return readLE<float>(uni + 16 * i + 4);
-    return a[k].b[code(k, i) & 1023];
+    if (k == 1) return readLE<float>(uni + 12 * i + 4);
+    return a[k].b[backCode(k,i)];
   }
   int find(int k, u32 l, u32 r, u32 w) const {
     u32 end = r;
