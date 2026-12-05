@@ -4589,7 +4589,7 @@ public class MainActivity extends AppCompatActivity {
     public static final String NUMS = "一二两三四五六七八九十百千万这那几某";
     public static final String KNOWN_QUANTS = "个只条头匹辆部台口尾座把本名位";
     // 保留仍会误改的词汇；仅在两种量化均通过独立上下文回归后移除保护。
-    public static final String[] IGNORE_WORDS = {"溢出的位", "简单的调用", "大的变故", "了解的了", "叫作", "何以得之", "刻毒地", "毫无挂念地", "换作", "动作顿", "后墙的表", "笑嘻嘻的。", "眨巴眨巴的。", "近得能", "烫得原地", "短暂得如同", "疑惑地“", "又开始作了", "得意", "工作", "怎的", "觉得", "拍立得", "打的", "别地", "佛得角", "安的列斯", "的卢", "地王", "地素时尚", "地基", "地高辛", "地氯雷他定", "地诺孕素", "地尔硫卓", "地奥司明", "地芬尼多", "地拉罗司", "得空", "得耳布尔", "大地", "地窝堡", "地峡", "地热", "得梅因", "得力", "得势", "得名", "得志", "得陇望蜀", "地屈孕酮", "地特胰岛素", "得手", "海得拉巴", "地蚕", "地表", "地籍", "地标", "取得", "难得", "地黄", "地耳", "地被菊", "地磁", "枪的扳机", "枪的板机", "挠的人", "被更狠地惩罚","一如既往地","粗糙的大","出声的笑","淡然的笑"};
+    public static final String[] IGNORE_WORDS = {"溢出的位", "简单的调用", "大的变故", "了解的了", "叫作", "何以得之", "刻毒地", "毫无挂念地", "换作", "动作顿", "后墙的表", "笑嘻嘻的。", "眨巴眨巴的。", "近得能", "烫得原地", "短暂得如同", "疑惑地“", "又开始作了", "得意", "工作", "怎的", "觉得", "拍立得", "打的", "别地", "佛得角", "安的列斯", "的卢", "地王", "地素时尚", "地基", "地高辛", "地氯雷他定", "地诺孕素", "地尔硫卓", "地奥司明", "地芬尼多", "地拉罗司", "得空", "得耳布尔", "大地", "地窝堡", "地峡", "地热", "得梅因", "得力", "得势", "得名", "得志", "得陇望蜀", "地屈孕酮", "地特胰岛素", "得手", "海得拉巴", "地蚕", "地表", "地籍", "地标", "取得", "难得", "地黄", "地耳", "地被菊", "地磁", "枪的扳机", "枪的板机", "挠的人", "被更狠地惩罚","一如既往地","粗糙的大","出声的笑","淡然的笑", "震得"};
     public static final String[] WHITE_LIST = {};
 
     public static boolean isSafeCharAfterNoun(char c) {
@@ -8377,6 +8377,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static boolean showCorrectionNote(TextBlock block) {
         if (block.type != 6 || block.exp == null || block.exp.isEmpty()) return false;
+        if ("一位序数".equals(block.exp)) return false;
         if (TermMatcher.SUSPECTED_TYPO.equals(block.exp)) return block.current.equals(block.original);
         return !block.exp.startsWith("术语") && !block.exp.equals("正文实体一致性")
                 && !block.exp.equals("中英文标点混用") && !block.exp.equals("标点多余");
