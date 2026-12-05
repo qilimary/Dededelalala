@@ -2990,9 +2990,9 @@ public class FloatingService extends Service {
         }
         final float temperature = fast ? 1f : storedTemperature;
         // 极速模式不使用模型；专业模式会在输入变动时预热，纠错结束后按使用间隔自适应保留30～120秒再释放。
-        float[] thDefaults = {0.72f, 0.72f, 0.75f, 0.75f, 0.78f};
+        float[] thDefaults = {0.74f, 0.74f, 0.75f, 0.75f, 0.78f};
         String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] thDefaultStrings = {"0.72", "0.72", "0.75", "0.75", "0.78"};
+        String[] thDefaultStrings = {"0.74", "0.74", "0.75", "0.75", "0.78"};
         float[] thValues = new float[5];
         boolean thReset = false;
         SharedPreferences.Editor thEditor = null;
@@ -5068,7 +5068,7 @@ public class MainActivity extends AppCompatActivity {
             while ((line = reader.readLine()) != null) parseTypoLine(line, words, exclusions);
         } catch (Exception error) { throw new IllegalStateException("错词库加载失败",error); }
         // 内置白名单：匹配整词后保护其中的五字，不截断前面开始的更长错词；用户白名单另有跨词保护。
-        for (String word : new String[]{"舒的", "怎的", "能的", "您的", "得得得", "得吃", "得逞", "折射得", "简单得只有", "简单得甚至", "去想的那些", "吊儿郎当的，", "来了个猛的", "来个猛的", "书里写的那般", "作甚", "下得山来", "十里地", "百里地", "几里地", "谈不到一块的", "同样地，", "长久的凝视", "没有书上写的那么", "眼见得", "漫长得没有", "出门得通过", "本地话", "当家做主", "做笔记", "做了标记", "做过的调整", "得道成仙", "得道了", "目的地", "断断续续地，", "支吾地回", "晓得初中", "药厂产的，", "实时的云", "可靠的网", "精确的图", "得脸的样子", "直得起腰杆", "领导的做派", "客气地挽留", "真诚地挽留", "知书达礼", "可造之材", "做了点评", "被绑的那", "承受的恐怕", "淡然的笑"}) { words.put(word, word); exclusions.remove(word); }
+        for (String word : new String[]{"舒的", "怎的", "能的", "您的", "得得得", "得吃", "得逞", "折射得", "简单得只有", "简单得甚至", "去想的那些", "吊儿郎当的，", "来了个猛的", "来个猛的", "书里写的那般", "作甚", "下得山来", "十里地", "百里地", "几里地", "谈不到一块的", "同样地，", "长久的凝视", "没有书上写的那么", "眼见得", "漫长得没有", "出门得通过", "本地话", "当家做主", "做笔记", "做了标记", "做过的调整", "得道成仙", "得道了", "目的地", "断断续续地，", "支吾地回", "晓得初中", "药厂产的，", "实时的云", "可靠的网", "精确的图", "得脸的样子", "直得起腰杆", "领导的做派", "客气地挽留", "真诚地挽留", "知书达礼", "可造之材", "做了点评", "被绑的那", "承受的恐怕", "淡然的笑", "回避的过度热情", "化作一双眼睛", "离地越来越远", "晚饭得做", "裹上了绿色的布"}) { words.put(word, word); exclusions.remove(word); }
         try {
             JSONObject custom = new JSONObject(context.getSharedPreferences("DededeConfig", MODE_PRIVATE).getString("custom_typos", "{}")); Iterator<String> keys = custom.keys();
             while (keys.hasNext()) { String source = keys.next(); if (source.isEmpty()) continue;
@@ -6029,12 +6029,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static synchronized void upgradeCorrectionDefaults(SharedPreferences sp) {
-        if (sp.getBoolean("hcam_unified_defaults_v2", false)) return;
+        if (sp.getBoolean("hcam_unified_defaults_v3", false)) return;
+        boolean migratedV2 = sp.getBoolean("hcam_unified_defaults_v2", false);
         String[] keys = {"pro_temp", "pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] current = {"1.0", "0.72", "0.72", "0.75", "0.75", "0.78"};
+        String[] current = {"1.0", "0.74", "0.74", "0.75", "0.75", "0.78"};
         // Match whole historical default profiles. Never migrate individual fields
         // of a customized profile, including one first opened through the float service.
         String[][] previous = {
+            {"1.0", "0.72", "0.72", "0.75", "0.75", "0.78"},
             {"1.0", "0.7", "0.7", "0.75", "0.75", "0.75"},
             {"1.0", "0.68", "0.68", "0.74", "0.74", "0.74"},
             {"1.0", "0.68", "0.68", "0.72", "0.74", "0.74"},
@@ -6045,6 +6047,7 @@ public class MainActivity extends AppCompatActivity {
         };
         boolean untouched = false;
         for (String[] profile : previous) {
+            if (migratedV2 && profile != previous[0]) continue;
             boolean matches = true;
             for (int i = 0; i < keys.length; i++) {
                 try {
@@ -6054,7 +6057,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (matches) { untouched = true; break; }
         }
-        SharedPreferences.Editor defaults = sp.edit().putBoolean("hcam_unified_defaults_v2", true)
+        SharedPreferences.Editor defaults = sp.edit().putBoolean("hcam_unified_defaults_v3", true).putBoolean("hcam_unified_defaults_v2", true)
                 .putBoolean("hcam_params_v1", true).putBoolean("hcam_v2_five", true).putBoolean("hcam_thresholds_20261011", true);
         if (untouched) for (int i = 0; i < keys.length; i++) defaults.putString(keys[i], current[i]);
         defaults.apply();
@@ -6071,7 +6074,7 @@ public class MainActivity extends AppCompatActivity {
         // 两种模式显示同一组专业参数；极速模式只禁用并置灰，不再换成另一套数字。
         editTemp.setText(temperature);
         String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] thDefaults = {"0.72", "0.72", "0.75", "0.75", "0.78"};
+        String[] thDefaults = {"0.74", "0.74", "0.75", "0.75", "0.78"};
         EditText[] thFields = {editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4};
         SharedPreferences.Editor thEditor = null;
         for (int i = 0; i < 5; i++) {
@@ -7427,7 +7430,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.72、地0.72、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -7483,7 +7486,7 @@ public class MainActivity extends AppCompatActivity {
                 AppToast.show(this, "温度参数无效，已自动恢复为1.0（允许范围0.5～2.0）", Toast.LENGTH_LONG);
             }
             String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-            String[] thDefaults = {"0.72", "0.72", "0.75", "0.75", "0.78"};
+            String[] thDefaults = {"0.74", "0.74", "0.75", "0.75", "0.78"};
             EditText[] thFields = {editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4};
             boolean thReset = false; SharedPreferences.Editor thEditor = null;
             for (int i = 0; i < 5; i++) {
@@ -9113,11 +9116,11 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false">
                 <LinearLayout android:id="@+id/paramDe" android:layout_width="0dp" android:layout_height="42dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:id="@+id/labelDe" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="的" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/text_primary"/>
-                    <EditText android:id="@+id/editThreshDe1" android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp" android:minWidth="0dp" android:padding="0dp" android:text="0.72" android:contentDescription="的字阈值" android:textColor="@color/text_primary" android:textSize="13sp" android:inputType="numberDecimal" android:maxLength="5" android:singleLine="true" android:gravity="center" android:background="@null"/>
+                    <EditText android:id="@+id/editThreshDe1" android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp" android:minWidth="0dp" android:padding="0dp" android:text="0.74" android:contentDescription="的字阈值" android:textColor="@color/text_primary" android:textSize="13sp" android:inputType="numberDecimal" android:maxLength="5" android:singleLine="true" android:gravity="center" android:background="@null"/>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/paramDi" android:layout_width="0dp" android:layout_height="42dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:id="@+id/labelDi" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="地" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/text_primary"/>
-                    <EditText android:id="@+id/editThreshDe2" android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp" android:minWidth="0dp" android:padding="0dp" android:text="0.72" android:contentDescription="地字阈值" android:textColor="@color/text_primary" android:textSize="13sp" android:inputType="numberDecimal" android:maxLength="5" android:singleLine="true" android:gravity="center" android:background="@null"/>
+                    <EditText android:id="@+id/editThreshDe2" android:layout_width="0dp" android:layout_weight="1" android:layout_height="42dp" android:minWidth="0dp" android:padding="0dp" android:text="0.74" android:contentDescription="地字阈值" android:textColor="@color/text_primary" android:textSize="13sp" android:inputType="numberDecimal" android:maxLength="5" android:singleLine="true" android:gravity="center" android:background="@null"/>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/paramDe3" android:layout_width="0dp" android:layout_height="42dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:id="@+id/labelDe3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="得" android:textSize="15sp" android:textStyle="bold" android:textColor="@color/text_primary"/>
@@ -10606,6 +10609,14 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 词 道帝境界
 词 支气管癌
 词 胃窦癌
+词 王车易位
+词 中丁、外壬
+词 百姓与世族
+词 朱温篡唐
+词 大败而溃
+词 建阳麻沙镇
+词 官办“会子”
+词 回收旧会子
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
