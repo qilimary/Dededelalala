@@ -1545,7 +1545,7 @@ public final class CorrectionCore {
     public static Result run(String text, boolean fastMode, float temperature, float thresholdDe, float thresholdDi, float thresholdDe3, float thresholdZuo, float thresholdZuo4, Listener listener) throws Exception {
         float[] thresholds={thresholdDe,thresholdDi,thresholdDe3,thresholdZuo,thresholdZuo4};
         if(!fastMode) for(float v:thresholds) if(!Float.isFinite(v)||v<0f||v>1f) throw new IllegalArgumentException("五字阈值必须是0～1之间的数字");
-        long modelNanos=0;int modelCalls=0,reviewCalls=0;
+        ModelTotals modelTotals=new ModelTotals();
         MainActivity.ensureTypoMapLoaded(DededeApp.context());
         MainActivity.ensureRulesLoaded();
         final MainActivity.TypoIndex dictionary = MainActivity.currentTypoIndex();
@@ -1611,7 +1611,9 @@ public final class CorrectionCore {
                     appendPlainSpan(intermediate, sentence, plainStart, cursor);
                     boolean real = !typoMatch.source.equals(typoMatch.correction);
                     int type = typoMatch.custom ? 4 : 2;
-                    intermediate.add(new MainActivity.TextBlock(typoMatch.source, typoMatch.correction, real, 1.0f, type));
+                    MainActivity.TextBlock entry=new MainActivity.TextBlock(typoMatch.source, typoMatch.correction, real, 1.0f, type);
+                    if(real&&!typoMatch.custom)entry.whitelistSource=typoMatch.source;
+                    intermediate.add(entry);
                     cursor += typoMatch.source.length();
                     plainStart = cursor;
                     skipUntil = Math.max(skipUntil, sentenceStart + cursor);
@@ -1708,6 +1710,9 @@ public final class CorrectionCore {
             }
         }
         int projectedStart=0;
+        ModelInput pendingInput=null;
+        List<MainActivity.TextBlock> pendingBlocks=null;
+        int pendingSentence=-1, pendingSourceLength=0;
         for(int stageIndex=0;stageIndex<stage.size();stageIndex++){
             if (listener != null && listener.isCancelled()) return null;
             int sentenceIndex = stageSentences[stageIndex];
@@ -1730,6 +1735,7 @@ public final class CorrectionCore {
                     simpleGrammar ? Arrays.copyOfRange(exactAll,sentenceStart,sentenceEnd) : null, originalStart==sentenceStart, listener);
             if (intermediate == null) return null;
             intermediate=PinyinRefiner.apply(intermediate,originalStart,customAll,exactAll,literals,people);
+            int errorsBeforeSentence=errorCount;
             int originalPosition = originalStart;
             for (MainActivity.TextBlock block : intermediate) {
                 if (block.isMutable) {
@@ -1747,74 +1753,36 @@ public final class CorrectionCore {
                     if (exactAll[i] || literals[i]) { block.type = 2; break; }
                 originalPosition += block.original.length();
             }
-            boolean candidateTarget = false;
-            if (!fastMode) for (MainActivity.TextBlock block : intermediate) {
-                if (block.type == 0 && block.current.length() == 1 && isTarget(block.current.charAt(0))) { candidateTarget = true; break; }
-            }
-            if (!fastMode && candidateTarget) {
-                StringBuilder inferBuilder = new StringBuilder(sentence.length());
-                for (MainActivity.TextBlock block : intermediate) inferBuilder.append(block.current);
-                String inferText = inferBuilder.toString();
-                MainActivity.TextBlock[] map = new MainActivity.TextBlock[inferText.length()];
-                boolean[] ignored = new boolean[inferText.length()];
-                int position = 0;
-                for (MainActivity.TextBlock block : intermediate) {
-                    int length = block.current.length();
-                    Arrays.fill(map, position, position + length, block);
-                    if (block.type != 0) Arrays.fill(ignored, position, position + length, true);
-                    position += length;
+            if (!fastMode) {
+                ModelInput input=prepareModelInput(intermediate,sentence);
+                boolean eligible=input!=null && originalStart==sentenceStart && originalPosition==sentenceEnd
+                        && completeShortSentence(sentence) && completeShortSentence(input.text);
+                boolean paired=pendingInput!=null && eligible && sentenceIndex==pendingSentence+1
+                        && pendingSourceLength+sentence.length()<=SHORT_PAIR_LIMIT
+                        && pendingInput.text.length()+input.text.length()<=SHORT_PAIR_LIMIT;
+                int currentUpstreamErrors=errorCount-errorsBeforeSentence;
+                boolean flushedPrevious=pendingInput!=null;
+                modelTotals.errors=errorCount;
+                if(pendingInput!=null){
+                    if(!runModel(paired?pendingInput.join(input):pendingInput,temperature,thresholds,listener,reportErrors,modelTotals))return null;
+                    appendFinishedSentence(pendingBlocks,allBlocks,fullCleanText);
+                    pendingInput=null;pendingBlocks=null;
                 }
-                markIgnoreWords(inferText, ignored);
-                markProtectedTargets(inferText, ignored);
-                if(inferText.indexOf('、')>=0)Proofreader.markSingleCharacterList(inferText,ignored);
-
-                boolean hasTarget = false;
-                for (int i = 0; i < inferText.length(); i++) if (!ignored[i] && isTarget(inferText.charAt(i))) { hasTarget = true; break; }
-                if (hasTarget) {
-                    if (!MainActivity.isTemperatureValid(temperature)) {
-                        throw new IllegalArgumentException("温度参数必须在 0.5～2.0 之间");
+                errorCount=modelTotals.errors;
+                if(!paired && eligible && stageIndex+1<stage.size()){
+                    // Keep incremental progress even for runs of short sentences too long to pair.
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(flushedPrevious && listener!=null && now-lastProgressTime>=progressInterval(text.length())){
+                        lastProgressTime=now;
+                        listener.onProgress(pendingSentence+1,sentences.size(),allBlocks,errorCount-currentUpstreamErrors,now-startTime);
                     }
-                    char[] acceptedText = inferText.toCharArray();
-                    int coreStart = 0;
-                    List<String> inferenceSegments = inferText.length() <= MAX_SEQUENCE_LENGTH
-                            ? java.util.Collections.singletonList(inferText) : splitText(inferText);
-                    boolean singleSegment = inferenceSegments.size() == 1;
-                    for (String segment : inferenceSegments) {
-                        int coreEnd = coreStart + segment.length();
-                        int winStart = singleSegment ? 0 : Math.max(0, coreStart - INFERENCE_OVERLAP);
-                        int winEnd = singleSegment ? inferText.length() : Math.min(inferText.length(), coreEnd + INFERENCE_OVERLAP);
-                        if (winStart > 0 && ((Character.isLowSurrogate(inferText.charAt(winStart)) && Character.isHighSurrogate(inferText.charAt(winStart - 1)))
-                                || (inferText.charAt(winStart - 1) == '\r' && inferText.charAt(winStart) == '\n'))) winStart++;
-                        if (winEnd < inferText.length() && ((Character.isLowSurrogate(inferText.charAt(winEnd)) && Character.isHighSurrogate(inferText.charAt(winEnd - 1)))
-                                || (inferText.charAt(winEnd - 1) == '\r' && inferText.charAt(winEnd) == '\n'))) winEnd--;
-                        String part = (winStart == 0 && winEnd == inferText.length()) ? inferText : inferText.substring(winStart, winEnd);
-                        int coreOffset = coreStart - winStart, coreLimit = coreEnd - winStart;
-                        boolean[] partIgnored = singleSegment ? ignored : Arrays.copyOfRange(ignored, winStart, winEnd);
-                        if (coreOffset > 0) Arrays.fill(partIgnored, 0, coreOffset, true);
-                        if (coreLimit < part.length()) Arrays.fill(partIgnored, coreLimit, part.length(), true);
-                        FiveCharInference.Prediction prediction = FiveCharInference.predict(part, partIgnored, MainActivity.proTokenizer, MainActivity.proModule, temperature, () -> listener != null && listener.isCancelled());
-                        if (prediction == null) return null;
-                        modelNanos += prediction.modelNanos; modelCalls += prediction.calls; reviewCalls += prediction.reviews;
-                        for (int i = coreOffset; i < coreLimit; i++) {
-                            int label = prediction.labels[i]; if (label < 0) continue;
-                            String replacement = LABELS[label]; float confidence = prediction.confidence[i]; char character = part.charAt(i);
-                            if (!replacement.equals(String.valueOf(character)) && confidence >= thresholds[label]) {
-                                int absoluteIndex = winStart + i;
-                                char replacementChar = replacement.charAt(0);
-                                if (createsAdjacentRepeat(acceptedText, absoluteIndex, replacementChar)) continue;
-                                acceptedText[absoluteIndex] = replacementChar;
-                                MainActivity.TextBlock block = map[absoluteIndex]; block.current = replacement; block.modelCorrected = replacement; block.isMutable = true; block.conf = confidence; block.type = 1; errorCount++;
-                                if (reportErrors) listener.onError("发现错误：" + character + " → " + replacement + " (置信度:" + String.format(Locale.getDefault(), "%.2f", confidence) + ") | 共 " + errorCount + " 处", false);
-                            }
-                        }
-                        coreStart = coreEnd;
-                    }
+                    pendingInput=input;pendingBlocks=intermediate;pendingSentence=sentenceIndex;pendingSourceLength=sentence.length();
+                    continue;
                 }
+                if(!paired && !runModel(input,temperature,thresholds,listener,reportErrors,modelTotals))return null;
+                errorCount=modelTotals.errors;
             }
-
-            List<MainActivity.TextBlock> finalSentence = MainActivity.mergeNormalBlocks(intermediate);
-            for (MainActivity.TextBlock block : finalSentence) fullCleanText.append(block.current);
-            allBlocks.add(finalSentence);
+            appendFinishedSentence(intermediate,allBlocks,fullCleanText);
             long now = android.os.SystemClock.elapsedRealtime();
             if (listener != null && (now - lastProgressTime >= progressInterval(text.length()) || stageIndex == stage.size() - 1)) {
                 lastProgressTime = now;
@@ -1823,7 +1791,103 @@ public final class CorrectionCore {
         }
         if (listener != null && listener.isCancelled()) return null;
         long elapsed = android.os.SystemClock.elapsedRealtime() - startTime;
-        Result result=new Result(allBlocks, fullCleanText.toString(), errorCount, pendingTypos, elapsed); result.modelNanos=modelNanos;result.modelCalls=modelCalls;result.reviewCalls=reviewCalls;return result;
+        Result result=new Result(allBlocks, fullCleanText.toString(), errorCount, pendingTypos, elapsed); result.modelNanos=modelTotals.nanos;result.modelCalls=modelTotals.calls;result.reviewCalls=modelTotals.reviews;return result;
+    }
+
+    private static final int SHORT_PAIR_LIMIT = 120;
+    private static final class ModelInput {
+        final String text; final MainActivity.TextBlock[] map; final boolean[] ignored;
+        ModelInput(String text, MainActivity.TextBlock[] map, boolean[] ignored) { this.text=text; this.map=map; this.ignored=ignored; }
+        ModelInput join(ModelInput next) {
+            MainActivity.TextBlock[] joinedMap=Arrays.copyOf(map,map.length+next.map.length);
+            System.arraycopy(next.map,0,joinedMap,map.length,next.map.length);
+            boolean[] joinedIgnored=Arrays.copyOf(ignored,ignored.length+next.ignored.length);
+            System.arraycopy(next.ignored,0,joinedIgnored,ignored.length,next.ignored.length);
+            return new ModelInput(text+next.text,joinedMap,joinedIgnored);
+        }
+    }
+    private static boolean completeShortSentence(String source) {
+        if(source.isEmpty()||source.length()>SHORT_PAIR_LIMIT||source.indexOf('\n')>=0||source.indexOf('\r')>=0)return false;
+        int i=source.length()-1;
+        while(i>=0&&"，、；：”’\"」』".indexOf(source.charAt(i))>=0)i--;
+        return i>=0&&"。！？!?".indexOf(source.charAt(i))>=0;
+    }
+    private static ModelInput prepareModelInput(List<MainActivity.TextBlock> intermediate,String sentence) {
+        boolean candidateTarget = false;
+        for (MainActivity.TextBlock block : intermediate) {
+            if (block.type == 0 && block.current.length() == 1 && isTarget(block.current.charAt(0))) { candidateTarget = true; break; }
+        }
+        if (candidateTarget) {
+            StringBuilder inferBuilder = new StringBuilder(sentence.length());
+            for (MainActivity.TextBlock block : intermediate) inferBuilder.append(block.current);
+            String inferText = inferBuilder.toString();
+            MainActivity.TextBlock[] map = new MainActivity.TextBlock[inferText.length()];
+            boolean[] ignored = new boolean[inferText.length()];
+            int position = 0;
+            for (MainActivity.TextBlock block : intermediate) {
+                int length = block.current.length();
+                Arrays.fill(map, position, position + length, block);
+                if (block.type != 0) Arrays.fill(ignored, position, position + length, true);
+                position += length;
+            }
+            markIgnoreWords(inferText, ignored);
+            markProtectedTargets(inferText, ignored);
+            if(inferText.indexOf('、')>=0)Proofreader.markSingleCharacterList(inferText,ignored);
+
+            boolean hasTarget = false;
+            for (int i = 0; i < inferText.length(); i++) if (!ignored[i] && isTarget(inferText.charAt(i))) { hasTarget = true; break; }
+            if (hasTarget) return new ModelInput(inferText, map, ignored);
+        }
+        return null;
+    }
+    private static final class ModelTotals {long nanos;int calls,reviews,errors;}
+    private static boolean runModel(ModelInput input,float temperature,float[] thresholds,Listener listener,boolean reportErrors,ModelTotals totals) throws Exception {
+        if(input==null)return true;
+        String inferText=input.text; MainActivity.TextBlock[] map=input.map; boolean[] ignored=input.ignored;
+        if (!MainActivity.isTemperatureValid(temperature)) {
+            throw new IllegalArgumentException("温度参数必须在 0.5～2.0 之间");
+        }
+        char[] acceptedText = inferText.toCharArray();
+        int coreStart = 0;
+        List<String> inferenceSegments = inferText.length() <= MAX_SEQUENCE_LENGTH
+                ? java.util.Collections.singletonList(inferText) : splitText(inferText);
+        boolean singleSegment = inferenceSegments.size() == 1;
+        for (String segment : inferenceSegments) {
+            int coreEnd = coreStart + segment.length();
+            int winStart = singleSegment ? 0 : Math.max(0, coreStart - INFERENCE_OVERLAP);
+            int winEnd = singleSegment ? inferText.length() : Math.min(inferText.length(), coreEnd + INFERENCE_OVERLAP);
+            if (winStart > 0 && ((Character.isLowSurrogate(inferText.charAt(winStart)) && Character.isHighSurrogate(inferText.charAt(winStart - 1)))
+                    || (inferText.charAt(winStart - 1) == '\r' && inferText.charAt(winStart) == '\n'))) winStart++;
+            if (winEnd < inferText.length() && ((Character.isLowSurrogate(inferText.charAt(winEnd)) && Character.isHighSurrogate(inferText.charAt(winEnd - 1)))
+                    || (inferText.charAt(winEnd - 1) == '\r' && inferText.charAt(winEnd) == '\n'))) winEnd--;
+            String part = (winStart == 0 && winEnd == inferText.length()) ? inferText : inferText.substring(winStart, winEnd);
+            int coreOffset = coreStart - winStart, coreLimit = coreEnd - winStart;
+            boolean[] partIgnored = singleSegment ? ignored : Arrays.copyOfRange(ignored, winStart, winEnd);
+            if (coreOffset > 0) Arrays.fill(partIgnored, 0, coreOffset, true);
+            if (coreLimit < part.length()) Arrays.fill(partIgnored, coreLimit, part.length(), true);
+            FiveCharInference.Prediction prediction = FiveCharInference.predict(part, partIgnored, MainActivity.proTokenizer, MainActivity.proModule, temperature, () -> listener != null && listener.isCancelled());
+            if (prediction == null) return false;
+            totals.nanos += prediction.modelNanos; totals.calls += prediction.calls; totals.reviews += prediction.reviews;
+            for (int i = coreOffset; i < coreLimit; i++) {
+                int label = prediction.labels[i]; if (label < 0) continue;
+                String replacement = LABELS[label]; float confidence = prediction.confidence[i]; char character = part.charAt(i);
+                if (!replacement.equals(String.valueOf(character)) && confidence >= thresholds[label]) {
+                    int absoluteIndex = winStart + i;
+                    char replacementChar = replacement.charAt(0);
+                    if (createsAdjacentRepeat(acceptedText, absoluteIndex, replacementChar)) continue;
+                    acceptedText[absoluteIndex] = replacementChar;
+                    MainActivity.TextBlock block = map[absoluteIndex]; block.current = replacement; block.modelCorrected = replacement; block.isMutable = true; block.conf = confidence; block.type = 1; totals.errors++;
+                    if (reportErrors) listener.onError("发现错误：" + character + " → " + replacement + " (置信度:" + String.format(Locale.getDefault(), "%.2f", confidence) + ") | 共 " + totals.errors + " 处", false);
+                }
+            }
+            coreStart = coreEnd;
+        }
+        return true;
+    }
+    private static void appendFinishedSentence(List<MainActivity.TextBlock> blocks,List<List<MainActivity.TextBlock>> allBlocks,StringBuilder fullCleanText) {
+        List<MainActivity.TextBlock> finalSentence = MainActivity.mergeNormalBlocks(blocks);
+        for(MainActivity.TextBlock block:finalSentence) fullCleanText.append(block.current);
+        allBlocks.add(finalSentence);
     }
 
     private static List<MainActivity.TextBlock> applyProjected(List<MainActivity.TextBlock> blocks,List<TermMatcher.Hit> hits,int first,int limit,String text,int start,int end){
@@ -1849,7 +1913,10 @@ public final class CorrectionCore {
             int begin=i,stop=start;while(i<blocks.size()&&blocks.get(i).type==0&&!blocks.get(i).isMutable)stop+=blocks.get(i++).current.length();
             int copy=start;
             while(index<edits.size()&&edits.get(index).start<stop){TermMatcher.Hit hit=edits.get(index++);if(hit.start<copy||hit.end>stop)continue;
-                appendNormalText(output,text.substring(copy,hit.start));String original=text.substring(hit.start,hit.end);boolean review=TermMatcher.SUSPECTED_TYPO.equals(hit.reason);MainActivity.TextBlock edited=new MainActivity.TextBlock(original,review?original:hit.value,true,1f,review?6:2);edited.restoreGroup=hit.group(text);if(review){edited.modelCorrected=hit.value;edited.exp=hit.reason;}output.add(edited);copy=hit.end;}
+                appendNormalText(output,text.substring(copy,hit.start));String original=text.substring(hit.start,hit.end);boolean review=TermMatcher.SUSPECTED_TYPO.equals(hit.reason);MainActivity.TextBlock edited=new MainActivity.TextBlock(original,review?original:hit.value,true,1f,review?6:2);edited.restoreGroup=hit.group(text);if(!review&&!"正文实体一致性".equals(hit.reason)){
+                    int arrow=edited.restoreGroup.indexOf('>',5);
+                    edited.whitelistSource=edited.restoreGroup.startsWith("term:")&&arrow>5?edited.restoreGroup.substring(5,arrow):original;
+                }if(review){edited.modelCorrected=hit.value;edited.exp=hit.reason;}output.add(edited);copy=hit.end;}
             if(copy==start)output.addAll(blocks.subList(begin,i));else appendNormalText(output,text.substring(copy,stop));start=stop;
         }
         return output;
@@ -3307,7 +3374,7 @@ public final class HistoryStore {
             List<MainActivity.TextBlock> copy = new ArrayList<>(sentence.size());
             for (MainActivity.TextBlock block : sentence) {
                 MainActivity.TextBlock item = new MainActivity.TextBlock(block.original, block.current, block.isMutable, block.conf, block.type);
-                item.modelCorrected = block.modelCorrected; item.userModified = block.userModified; item.exp = block.exp; item.restoreGroup = block.restoreGroup; copy.add(item);
+                item.modelCorrected = block.modelCorrected; item.userModified = block.userModified; item.exp = block.exp; item.restoreGroup = block.restoreGroup; item.whitelistSource=block.whitelistSource; copy.add(item);
             }
             snapshot.add(copy);
         }
@@ -4742,7 +4809,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static class TextBlock {
-        String original, current, modelCorrected, exp = "", restoreGroup = "";
+        String original, current, modelCorrected, exp = "", restoreGroup = "", whitelistSource = "";
 
         boolean sameCorrection(TextBlock other) {
             if (!isMutable || !other.isMutable || type != other.type) return false;
@@ -4879,7 +4946,7 @@ public class MainActivity extends AppCompatActivity {
             for (List<TextBlock> sentence : blocks) {
                 JSONArray inner = new JSONArray();
                 for (TextBlock block : sentence) {
-                    JSONObject object = new JSONObject(); object.put("o", block.original); object.put("c", block.current); object.put("mc", block.modelCorrected); object.put("m", block.isMutable); object.put("f", block.conf); object.put("t", block.type); object.put("u", block.userModified); if (block.exp != null && !block.exp.isEmpty()) object.put("exp", block.exp); if (!block.restoreGroup.isEmpty()) object.put("rg", block.restoreGroup); inner.put(object);
+                    JSONObject object = new JSONObject(); object.put("o", block.original); object.put("c", block.current); object.put("mc", block.modelCorrected); object.put("m", block.isMutable); object.put("f", block.conf); object.put("t", block.type); object.put("u", block.userModified); if (block.exp != null && !block.exp.isEmpty()) object.put("exp", block.exp); if (!block.restoreGroup.isEmpty()) object.put("rg", block.restoreGroup); if(!block.whitelistSource.isEmpty())object.put("ws",block.whitelistSource); inner.put(object);
                 }
                 outer.put(inner);
             }
@@ -4894,7 +4961,7 @@ public class MainActivity extends AppCompatActivity {
             for (int i = 0; i < outer.length(); i++) {
                 JSONArray inner = outer.getJSONArray(i); List<TextBlock> sentence = new ArrayList<>();
                 for (int j = 0; j < inner.length(); j++) {
-                    JSONObject object = inner.getJSONObject(j); TextBlock block = new TextBlock(object.getString("o"), object.getString("c"), object.getBoolean("m"), (float) object.getDouble("f"), object.getInt("t")); block.modelCorrected = object.getString("mc"); block.userModified = object.getBoolean("u"); block.exp = object.optString("exp", ""); block.restoreGroup = object.optString("rg", ""); sentence.add(block);
+                    JSONObject object = inner.getJSONObject(j); TextBlock block = new TextBlock(object.getString("o"), object.getString("c"), object.getBoolean("m"), (float) object.getDouble("f"), object.getInt("t")); block.modelCorrected = object.getString("mc"); block.userModified = object.getBoolean("u"); block.exp = object.optString("exp", ""); block.restoreGroup = object.optString("rg", ""); block.whitelistSource=object.optString("ws",block.type==2&&block.isMutable&&block.restoreGroup.isEmpty()?block.original:""); sentence.add(block);
                 }
                 result.add(sentence);
             }
@@ -5452,8 +5519,28 @@ public class MainActivity extends AppCompatActivity {
         return joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
     }
 
+    @android.annotation.TargetApi(35)
+    private static String readPdfTextLayer(android.graphics.pdf.PdfRenderer.Page page) {
+        try {
+            StringBuilder result=new StringBuilder();
+            for(android.graphics.pdf.content.PdfPageTextContent content:page.getTextContents()) {
+                String value=content.getText();
+                if(value==null||value.trim().isEmpty())continue;
+                // Reject obviously broken font mappings; use the established OCR route instead.
+                if(value.indexOf('\uFFFD')>=0||value.indexOf(0)>=0)return "";
+                if(result.length()>0)result.append('\n');
+                result.append(value);
+            }
+            return result.toString();
+        } catch(RuntimeException | LinkageError unavailable) { return ""; }
+    }
+    private static void appendPdfPageText(StringBuilder output,String value) {
+        if(value==null||value.isEmpty())return;
+        if(output.length()>0)output.append("\n\n");
+        output.append(value);
+    }
     public static String performOcrOnPdf(android.net.Uri uri, Context context, TextExtractCallback callback) throws Exception {
-        StringBuilder fullText = new StringBuilder();
+        StringBuilder fullText = new StringBuilder(), pendingOcr = new StringBuilder();
         try (android.os.ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(uri, "r")) {
             if (descriptor == null) return "";
             try (android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(descriptor)) {
@@ -5462,6 +5549,12 @@ public class MainActivity extends AppCompatActivity {
                     int progress = i + 1;
                     if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(progress, pages));
                     try (android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(i)) {
+                        String nativeText=android.os.Build.VERSION.SDK_INT>=35?readPdfTextLayer(page):"";
+                        if(!nativeText.trim().isEmpty()){
+                            if(pendingOcr.length()>0){appendPdfPageText(fullText,cleanOcrText(fixPunctuation(pendingOcr.toString())));pendingOcr.setLength(0);}
+                            appendPdfPageText(fullText,nativeText);
+                            continue;
+                        }
                         long sourcePixels = Math.max(1L, (long) page.getWidth() * page.getHeight());
                         double scale = Math.min(2.0d, Math.sqrt((double) MAX_PDF_RENDER_PIXELS / sourcePixels));
                         if (!Double.isFinite(scale) || scale <= 0d) scale = 1d;
@@ -5477,10 +5570,7 @@ public class MainActivity extends AppCompatActivity {
                             );
                             page.render(bitmap, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
                             String pageText = performOcrOnBitmap(bitmap, context, null);
-                            if (pageText != null && !pageText.isEmpty()) {
-                                if (fullText.length() > 0) fullText.append("\n\n");
-                                fullText.append(pageText);
-                            }
+                            appendPdfPageText(pendingOcr,pageText);
                         } finally {
                             bitmap.recycle();
                         }
@@ -5488,7 +5578,9 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
-        return cleanOcrText(fixPunctuation(fullText.toString()));
+        if(fullText.length()==0)return cleanOcrText(fixPunctuation(pendingOcr.toString()));
+        if(pendingOcr.length()>0)appendPdfPageText(fullText,cleanOcrText(fixPunctuation(pendingOcr.toString())));
+        return fullText.toString();
     }
 
     public static String fixPunctuation(String text) {
@@ -7164,7 +7256,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void restoreEditorState(Stack<EditorState> source, Stack<EditorState> destination, boolean undo) {
         if (source.isEmpty()) return; int scrollY = editorScrollView.getScrollY(); pushState(destination, new EditorState(new SpannableStringBuilder(expandedEditText.getText()), expandedEditText.getSelectionStart())); EditorState state = source.pop();
-        isEditorSelfModifying = true; expandedEditText.setText(state.text); isEditorSelfModifying = false; expandedEditText.setSelection(Math.max(0, Math.min(state.selectionStart, expandedEditText.length()))); editorScrollView.post(() -> editorScrollView.scrollTo(0, Math.max(0, scrollY)));
+        isEditorSelfModifying = true; expandedEditText.setText(state.text);
+        for(ClauseLink link:currentClauseLinks)link.isDead=expandedEditText.getText().getSpanStart(link.listMarkerSpan)<0;
+        isEditorSelfModifying = false; expandedEditText.setSelection(Math.max(0, Math.min(state.selectionStart, expandedEditText.length()))); editorScrollView.post(() -> editorScrollView.scrollTo(0, Math.max(0, scrollY)));
         if (undo && state.text.toString().equals(originalEditorText)) { isManuallyEditedOut = originalIsManuallyEdited; if (!isManuallyEditedOut) { renderFinalBlocks(); isEditorSelfModifying = true; expandedEditText.setText(lastEditorSpannable); isEditorSelfModifying = false; } }
     }
 
@@ -7430,7 +7524,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原全部此类修改”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原此类全部修改（n处）”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -8157,13 +8251,13 @@ public class MainActivity extends AppCompatActivity {
         if (!current.isEmpty()) groups.add(current); return groups;
     }
 
-    private void jumpToWhitelistFromCorrection() {
+    private void jumpToWhitelistFromCorrection(TextBlock block) {
         editingTypoKey = null;
         Button add = findViewById(R.id.btnAddTypo);
         EditText original = findViewById(R.id.etOriginal), corrected = findViewById(R.id.etCorrected);
         TextView hint = findViewById(R.id.tvWhitelistJumpHint);
         if (add != null) add.setText("添加");
-        if (original != null) { original.setText(""); original.setHint("白名单"); }
+        if (original != null) { original.setText(block.whitelistSource); original.setHint("白名单"); }
         if (corrected != null) corrected.setText("");
         if (hint != null) hint.setVisibility(View.VISIBLE);
         renderCustomTyposUI(); renderHistoryUI();
@@ -8209,10 +8303,10 @@ public class MainActivity extends AppCompatActivity {
         String[] options = Arrays.copyOf(choices, choices.length + 3);
         int restore = choices.length, restoreAll = restore + 1, whitelist = restore + 2;
         options[restore] = (model ? "还原为原字 (" : "还原 (") + block.original + ")";
-        options[restoreAll] = "还原全部此类修改";
+        options[restoreAll] = "还原此类全部修改（" + countMatchingCorrections(allSentencesBlocks, block) + "处）";
         options[whitelist] = "错改？点击这里加入白名单";
         buildEditChoiceDialog(block, options, whitelist, (d, which) -> {
-            if (which == whitelist) { jumpToWhitelistFromCorrection(); return; }
+            if (which == whitelist) { jumpToWhitelistFromCorrection(block); return; }
             if (which == restoreAll) {
                 restoreMatchingCorrections(allSentencesBlocks, block);
             } else {
@@ -8225,7 +8319,18 @@ public class MainActivity extends AppCompatActivity {
         }).show();
     }
 
+    private static boolean matchingCorrection(TextBlock selected,TextBlock block) {
+        String selectedValue=selected.current.equals(selected.original)?selected.modelCorrected:selected.current;
+        return selected.sameCorrection(block) && (block.type!=1 || block.current.equals(selectedValue));
+    }
+    static int countMatchingCorrections(List<List<TextBlock>> sentences,TextBlock selected) {
+        int count=0;
+        for(List<TextBlock> sentence:sentences)for(TextBlock block:sentence)
+            if(matchingCorrection(selected,block)&&isActiveCorrection(block))count++;
+        return count;
+    }
     static void restoreMatchingCorrections(List<List<TextBlock>> sentences, TextBlock selected) {
+        // Compute the selected value before mutating it, keeping count and restoration on the same rule.
         String selectedValue = selected.current.equals(selected.original) ? selected.modelCorrected : selected.current;
         for (List<TextBlock> sentence : sentences) {
             for (TextBlock block : sentence) {
@@ -8263,6 +8368,7 @@ public class MainActivity extends AppCompatActivity {
         }
         resolveJumpHintForFreshResult(currentErrors);
         Map<TextBlock, Integer> relativeOffsets = new HashMap<>(); Map<TextBlock, TargetSpan> editorTargets = new HashMap<>();
+        java.util.Map<TargetSpan,Integer> deletionAnchors = new java.util.IdentityHashMap<>();
         SpannableStringBuilder fullMain = new SpannableStringBuilder(), fullEditor = new SpannableStringBuilder();
         boolean multiDocument = false; outer: for (List<TextBlock> sentence : allSentencesBlocks) for (TextBlock block : sentence) if (block.current.contains("---------------------------------")) { multiDocument = true; break outer; }
         int documentIndex = 1; boolean pendingMarker = multiDocument;
@@ -8276,7 +8382,13 @@ public class MainActivity extends AppCompatActivity {
 
                 int editorStart = fullEditor.length(); fullEditor.append(block.current); int[] editorRange = normalizedRange(editorStart, fullEditor.length());
                 if (block.isMutable) {
-                    if (error) { TargetSpan target = new TargetSpan(block.current); editorTargets.put(block, target); fullEditor.setSpan(target, editorRange[0], editorRange[1], editorRange[2]); }
+                    if (error) {
+                        TargetSpan target = new TargetSpan(block.current); editorTargets.put(block, target);
+                        // A deletion has no visible text. Track its actual empty position rather than a borrowed character.
+                        // Set after the body is assembled so later appends cannot expand the empty anchor.
+                        if (block.current.isEmpty()) deletionAnchors.put(target,editorStart);
+                        else fullEditor.setSpan(target, editorRange[0], editorRange[1], editorRange[2]);
+                    }
                     if (!block.current.equals(block.original)) fullEditor.setSpan(new WavyUnderlineSpan(0xFF4CAF50), editorRange[0], editorRange[1], editorRange[2]);
                 }
                 if (block.current.contains("---------------------------------")) { appendDocumentMarker(fullMain, documentIndex); appendDocumentMarker(fullEditor, documentIndex); documentIndex++; }
@@ -8335,7 +8447,12 @@ public class MainActivity extends AppCompatActivity {
         appendSectionHeader(main, currentErrors > 0 ? "【修正后的全文】\n" : "【原文】\n"); appendSectionHeader(editor, currentErrors > 0 ? "【修正后的全文】\n" : "【原文】\n");
         if (main.length() > 0) main.setSpan(new IgnoredInCopySpan(), 0, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (editor.length() > 0) editor.setSpan(new IgnoredInCopySpan(), 0, editor.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        baseOffset[0] = main.length(); lastRenderedBodyStart = baseOffset[0]; main.append(fullMain); editor.append(fullEditor);
+        baseOffset[0] = main.length(); lastRenderedBodyStart = baseOffset[0]; main.append(fullMain);
+        int editorBodyStart=editor.length(); editor.append(fullEditor);
+        for(java.util.Map.Entry<TargetSpan,Integer> anchor:deletionAnchors.entrySet()) {
+            int at=editorBodyStart+anchor.getValue();
+            editor.setSpan(anchor.getKey(),at,at,Spanned.SPAN_MARK_POINT);
+        }
         for (ClauseLink link : currentClauseLinks) {
             link.targetOffset = -1;
             for (TargetSpan target : link.targetSpans) {
