@@ -46,8 +46,8 @@ android {
         applicationId "com.app.dededi.pte"
         minSdk 24
         targetSdk 36
-        versionCode 50
-        versionName "5.0"
+        versionCode 51
+        versionName "5.1"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags ""; arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -9814,10 +9814,20 @@ import java.util.*;
 final class PinyinRefiner {
   private static volatile long handle;
   private static List<String> words = Collections.emptyList();
+  private static void appendContext(StringBuilder target, String row) throws IOException {
+    String[] parts = row.substring(2).split(" ", -1);
+    try {
+      if (parts.length != 3 || parts[0].isEmpty() || parts[0].length() > 65535 || parts[2].length() != 1) throw new IllegalArgumentException();
+      int offset = Integer.parseInt(parts[1]);
+      if (offset < 0 || offset >= parts[0].length()) throw new IllegalArgumentException();
+      target.append((char)parts[0].length()).append((char)(offset + 1)).append(parts[2]).append(parts[0]);
+    } catch (IllegalArgumentException e) { throw new IOException("统计保护格式错误：" + row, e); }
+  }
   private static synchronized long engine(Context ctx) throws IOException {
     if (handle != 0) return handle;
     System.loadLibrary("dedede");
     StringBuilder pairs = new StringBuilder();
+    StringBuilder contexts = new StringBuilder();
     ArrayList<String> exact = new ArrayList<>();
     try (BufferedReader r = new BufferedReader(new InputStreamReader(
              ctx.getAssets().open("pinyin_protect.txt"), StandardCharsets.UTF_8))) {
@@ -9826,8 +9836,10 @@ final class PinyinRefiner {
           exact.add(row.substring(2));
         if (row.startsWith("对 ") && row.length() == 4)
           pairs.append(row.substring(2));
+        if (row.startsWith("限 ")) appendContext(contexts, row);
       }
     }
+    if (contexts.length() != 0) pairs.append((char)1).append(contexts);
     String pinyin = SecureAsset.readUtf8(ctx, "sys_pinyin.dat");
     if (pinyin == null || pinyin.indexOf('\t') < 0)
       throw new IOException("拼音库读取失败");
@@ -10186,6 +10198,36 @@ struct Engine {
   double gain = 4.0, margin = 1.5;
   static constexpr double differentToneGain = 5.8;
   std::vector<u32> blockedPairs;
+  struct ContextVeto { std::vector<uint16_t> word; int offset; uint16_t target; };
+  std::vector<ContextVeto> contextVetoes;
+  void setProtection(const uint16_t* data, int count) {
+    int i = 0;
+    for (; i < count && data[i] != 1; i += 2) {
+      if (i + 1 >= count || data[i + 1] == 1) throw std::runtime_error("invalid spelling pair");
+      blockedPairs.push_back((u32(std::min(data[i], data[i+1])) << 16) | std::max(data[i], data[i+1]));
+    }
+    std::sort(blockedPairs.begin(), blockedPairs.end());
+    if (i == count) return;
+    ++i;
+    while (i < count) {
+      if (count - i < 3) throw std::runtime_error("invalid context protection");
+      int len = data[i++], offset = int(data[i++]) - 1;
+      uint16_t target = data[i++];
+      if (len <= 0 || offset < 0 || offset >= len || len > count-i || !target)
+        throw std::runtime_error("invalid context protection");
+      contextVetoes.push_back({std::vector<uint16_t>(data+i,data+i+len),offset,target});
+      i += len;
+    }
+  }
+  bool contextBlocked(const uint16_t* original, int length, int pos, uint16_t target) const {
+    for (const auto& rule : contextVetoes) {
+      if (rule.target != target) continue;
+      int start = pos - rule.offset, len = int(rule.word.size());
+      if (start >= 0 && start <= length-len &&
+          std::equal(rule.word.begin(),rule.word.end(),original+start)) return true;
+    }
+    return false;
+  }
   bool blocked(int a, int b) const {
     u32 key = (u32(std::min(a, b)) << 16) | u32(std::max(a, b));
     return std::binary_search(blockedPairs.begin(), blockedPairs.end(), key);
@@ -10366,7 +10408,7 @@ struct Engine {
   // score only the affected span. Once a candidate suffix is absent, all
   // longer histories containing it are absent, by prefix closure of the trie.
   void segment(const std::vector<int>& a, const std::vector<u8>& allow, int off,
-               std::vector<uint16_t>& out, bool slow = false) const {
+               std::vector<uint16_t>& out, bool slow, const uint16_t* original, int length) const {
     int n = a.size();
     std::vector<Path> orig(n);
     std::vector<double> origs(n);
@@ -10445,7 +10487,8 @@ struct Engine {
           second = std::max(second, d);
       }
       if (winner != w && best >= threshold && best - second >= margin &&
-          !guard(chars[w], chars[winner]) && !blocked(chars[w], chars[winner]))
+          !guard(chars[w], chars[winner]) && !blocked(chars[w], chars[winner]) &&
+          !contextBlocked(original, length, off + i - 1, chars[winner]))
         out[off + i - 1] = chars[winner];
     }
   }
@@ -10453,7 +10496,7 @@ struct Engine {
   // five positions of overlap so internal tiles have the same scores as the
   // original run, including true beginning/end markers.
   void pass(const uint16_t* text, const u8* allow, int n,
-            std::vector<uint16_t>& out, bool slow) const {
+            std::vector<uint16_t>& out, bool slow, const uint16_t* original) const {
     for (int i = 0; i < n;) {
       if (!ids[text[i]]) {
         i++;
@@ -10478,7 +10521,7 @@ struct Engine {
         }
         a.push_back(eos);
         mask.push_back(0);
-        segment(a, mask, left, out, slow);
+        segment(a, mask, left, out, slow, original, n);
       }
       i = end;
     }
@@ -10487,7 +10530,7 @@ struct Engine {
                std::vector<uint16_t>& out, bool slow = false) const {
     if (n <= 0) { out.clear(); return; }
     out.assign(text, text + n);
-    pass(text, allow, n, out, slow);
+    pass(text, allow, n, out, slow, text);
     const auto first = std::mismatch(out.begin(), out.end(), text).first;
     if (first == out.end()) return;
 
@@ -10501,7 +10544,7 @@ struct Engine {
     }
     if (std::none_of(nearby.begin(), nearby.end(), [](u8 v) { return v != 0; })) return;
     auto reviewed = out;
-    pass(out.data(), nearby.data(), n, reviewed, slow);
+    pass(out.data(), nearby.data(), n, reviewed, slow, text);
     out.swap(reviewed);
   }
 };
@@ -10532,10 +10575,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_app_dedede_PinyinRefiner_openModel(
     std::vector<jchar> pair(n);
     if (n) e->GetStringRegion(pairs, 0, n, pair.data());
     if (e->ExceptionCheck()) return 0;
-    for (int i = 0; i + 1 < n; i += 2)
-      m->blockedPairs.push_back(u32(std::min(pair[i], pair[i + 1])) << 16 |
-                                std::max(pair[i], pair[i + 1]));
-    std::sort(m->blockedPairs.begin(), m->blockedPairs.end());
+    m->setProtection(pair.data(), n);
     return reinterpret_cast<jlong>(m.release());
   } catch (const std::exception& x) {
     error(e, x.what());
@@ -10567,7 +10607,6 @@ Java_com_app_dedede_PinyinRefiner_correct(JNIEnv* e, jclass, jlong handle,
     return nullptr;
   }
 }
-
 DEDEDE_PINYIN_EOF
 cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 # 只影响统计拼音层。词为原文精确匹配，对为互相禁止的单字替换。
@@ -10737,6 +10776,79 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 词 建阳麻沙镇
 词 官办“会子”
 词 回收旧会子
+# 2026-12-09 定向保护：限 原文 0起始字位 禁止目标字
+限 万科橙 2 城
+限 三亲四故 2 已
+限 不似别人 1 是
+限 不识前辈 1 知
+限 乌坵 1 龟
+限 传的信儿 1 递
+限 俩被告人 0 两
+限 冠、亚、季军 2 亞
+限 凄厉以极 2 已
+限 凤轻翎 2 灵
+限 凿我们的船 0 做
+限 削瘦的下巴 0 消
+限 卡内奇 2 基
+限 原订 1 定
+限 台茂购物中心 2 購
+限 叶寒 0 谢
+限 唐晔 1 爷
+限 埃德加·艾伦·坡 4 爱
+限 塆里村 0 湾
+限 夏凡尘 0 下
+限 大舡 1 船
+限 孳生螨虫 0 滋
+限 弥敦道 0 彌
+限 心头一懔 3 凛
+限 忿色 0 愤
+限 手术费要 3 约
+限 才器过人 1 气
+限 抢姑娘 0 将
+限 无倚无靠 1 依
+限 智能秤 2 称
+限 朋城 0 彭
+限 楚璃 1 离
+限 歙动 0 翕
+限 现贷派 1 代
+限 甚么 0 什
+限 申诫 1 誡
+限 社保交费 2 缴
+限 移送法办 3 辦
+限 “笑果” 1 效
+限 筒口 0 洞
+限 米狄 1 的
+限 米狄 1 迪
+限 索耳医生 1 尔
+限 索蓝西亚 1 拉
+限 网友报料 2 爆
+限 背绿水印一角 4 壹
+限 胡崃 1 来
+限 胡鹰雄 1 英
+限 莫叶 1 邪
+限 蜕出来 0 退
+限 螟打开 0 明
+限 螟摆摆手 0 明
+限 螟点头 0 明
+限 螟笑了笑 0 冥
+限 螟继续道 0 明
+限 螟问 0 明
+限 要求客户上税 5 说
+限 请上坐 2 座
+限 这一匕 2 笔
+限 锋厉 1 利
+限 长生大帝君 0 長
+限 难看以极 2 已
+限 雨儿 0 玉
+限 饲用农产品 0 食
+限 鹰雄，鹰雄 0 英
+限 鹰雄，鹰雄 3 英
+限 黑暗源力 2 原
+限 黑鹏帝 2 的
+限 阴影王子尊贵的神体 7 身
+限 高正阳的神躯 4 身
+限 神王的整个神躯 5 身
+限 神王半个神躯 4 身
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
