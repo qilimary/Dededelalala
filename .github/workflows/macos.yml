@@ -16,7 +16,9 @@ env:
     paths:
       - dedede-macos.py
       - dedede-windows.py
-      - 成语.txt
+      - 词库.txt
+      - pinyin.txt
+      - app_icon.png
       - .github/workflows/macos.yml
       - dedede-build.sh
       - 错别字.txt
@@ -83,9 +85,22 @@ jobs:
       - name: Sync current Windows shared engine and regression checks
         shell: bash
         run: python macos/scripts/sync_windows.py --repo .
+      - name: Restore statistical model
+        id: q10
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .model-cache-pte/pinyin_lm.dat
+          key: macos-q10-e7d7fe567b9c8462c3d088c39f7517a9eaec3e63aacf613d92dd4406e3727d27
       - name: Sync base grammar and desktop dictionary
         shell: bash
         run: python macos/shared/scripts/sync_android.py --repo .
+      - name: Cache verified statistical model
+        if: steps.q10.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .model-cache-pte/pinyin_lm.dat
+          key: macos-q10-e7d7fe567b9c8462c3d088c39f7517a9eaec3e63aacf613d92dd4406e3727d27
       - name: Regression checks for signing and DMG capacity
         shell: bash
         run: |
@@ -183,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'NOTES'
-          macOS 14+，Apple Silicon（M 系列芯片）原生离线包，Intel 芯片 Mac 已不再支持。ZIP 内包含 DMG，解压后拖入 Applications 安装。版本 1.2.16，Android/Windows/Mac 共用错别字.txt、白名单、语法规则与默认参数；修复 DMG 容量不足，保留完整构建诊断。本机签名，未 Apple 公证。
+          macOS 14+，Apple Silicon（M 系列芯片）原生离线包，Intel 芯片 Mac 已不再支持。ZIP 内包含 DMG，解压后拖入 Applications 安装。三端共用错别字、术语、人名保护、统计拼音模型和语法规则。支持批量还原同类修改。本机签名，未 Apple 公证。
           NOTES
           test -s installers/Dedede-Mac-AppleSilicon.zip
           if gh release view macos-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
