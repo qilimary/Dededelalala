@@ -46,8 +46,8 @@ android {
         applicationId "com.app.dededi.pte"
         minSdk 24
         targetSdk 36
-        versionCode 51
-        versionName "5.1"
+        versionCode 52
+        versionName "5.2"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags ""; arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -679,13 +679,13 @@ import java.util.function.BooleanSupplier;
 
 /** Document-scoped evidence. Only the two read-only indices survive between articles. */
 final class TermMatcher {
-    private static final String[] INTRO = words("全称是 全称为 正式名称是 正式名称为 代号是 代号为 代号叫 代号 名字叫 名字是 招牌上写着 地图上标着 名叫 名为 叫作 叫做 他叫 她叫");
+    private static final String[] INTRO = words("全称是 全称为 正式名称是 正式名称为 代号是 代号为 代号叫 代号 名字叫 名字是 招牌上写着 地图上标着 名叫 名为 叫作 叫做 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 署名为 自称叫");
     private static final String[] MOVE = words("来到了 走过 来到过 到了 去了 住在 守在 经过 赶到 来到 抵达 前往 走进 走出 走到 回到 路过 离开 位于 途经 就在 约在 站在 在 到 去 从 向");
     private static final String[] SUBJECT = words("只见 看见 看向 转向 望向 望着 看着 喊住 叫住 见到 遇见 告诉 问道 随后 后来 接着 然后 突然 忽然 此时 这时 只听 那位");
     private static final String[] OBJECT = words("看见 望向 喊住 叫住 遇见 见到 采访 找到了");
     private static final String[] JOINT = words("以及 分别 另一个 另一位 另一座 另有 又名 别名 原名 曾用名 又称 化名 笔名 昵称 绰号 和 与 跟 及 、");
     private static final String SITE = "广场|大厦|公园|车站|剧院|书店|书院|山庄|大桥|码头|酒店|宾馆|小区|商场|商厦|机场|客栈|茶馆|酒楼|古镇|新村|中学|小学|医院|大街|大道|胡同";
-    private static final String ACTION = "问道|说道|笑道|答道|喊道|低声说|轻声说|回答|点点头|点头|摇头|抬头|哼着|拿着|拿开|走后|皱眉|推门|转身|走进|走来|起身|开口|挥手|叹气|望着|看向|说|问";
+    private static final String ACTION = "问道|说道|笑道|答道|喊道|低声说|轻声说|回答|点点头|点头|摇头|抬头|哼着|拿着|拿开|走后|皱眉|推门|转身|走进|走来|起身|开口|挥手|叹气|望着|看向|反问道|应声道|轻声道|沉声道|低声道|小声说|笑着说|摇摇头|愣了愣|回过头|挑眉|摆手|开门|推开门|说|问";
     private static final int PLACE_MARK=0, ACTION_MARK=1, INTRO_MARK=2, OBJECT_MARK=3;
     private static final class Marker {
         final String text; final int kind;
@@ -1274,7 +1274,7 @@ final class TermMatcher {
         Map<String,List<Mention>> names = person ? doc.people : doc.places;
         List<Mention> occurrences = names.get(name);
         if (occurrences != null) {
-            occurrences.add(mention);
+            if(occurrences.get(occurrences.size()-1).start!=start)occurrences.add(mention);
             return;
         }
         occurrences = new ArrayList<>();
@@ -1300,25 +1300,33 @@ final class TermMatcher {
         Set<String> paired=new HashSet<>();
         Set<String> pairedShapes=new HashSet<>();
         for(int i=2;i+2<s.length();i++){
-            if("和与跟及、同或".indexOf(s.charAt(i))<0)continue;
-            int left=i>0&&s.charAt(i)=='及'&&s.charAt(i-1)=='以'?i-1:i;
-            for(int n=2;n<=24&&n<=left&&i+1+n<=s.length();n++){
+            char link=s.charAt(i);
+            int left=i,right=i+1;
+            if(link=='是'&&s.charAt(i-1)=='不'){
+                left-=i>1&&s.charAt(i-2)=='并'?2:1;
+            }else if(link=='非'&&"并而".indexOf(s.charAt(i-1))>=0)left--;
+            else if(link=='及'&&s.charAt(i-1)=='以')left--;
+            else if("和与跟及、同或".indexOf(link)<0)continue;
+            // Compare the names themselves in “甲”与“乙”, 甲 不是 乙, and 甲并非乙.
+            while(left>0&&" 　”」』".indexOf(s.charAt(left-1))>=0)left--;
+            while(right<s.length()&&" 　“「『".indexOf(s.charAt(right))>=0)right++;
+            for(int n=2;n<=24&&n<=left&&right+n<=s.length();n++){
                 int mismatch=-1;
                 boolean valid=true;
                 for(int k=0;k<n;k++){
-                    char a=s.charAt(left-n+k),b=s.charAt(i+1+k);
+                    char a=s.charAt(left-n+k),b=s.charAt(right+k);
                     if(!nameChar(a)||!nameChar(b)||a!=b&&mismatch>=0){valid=false;break;}
                     if(a!=b)mismatch=k;
                 }
                 if(!valid||mismatch<0)continue;
-                char a=s.charAt(left-n+mismatch),b=s.charAt(i+1+mismatch);
+                char a=s.charAt(left-n+mismatch),b=s.charAt(right+mismatch);
                 int shape=SHAPE.indexOf(a);
                 if(share(sounds[a],sounds[b])||n>=3&&mismatch>0&&share(syllables[a],syllables[b])){
                     paired.add(s.substring(left-n,left));
-                    paired.add(s.substring(i+1,i+1+n));
+                    paired.add(s.substring(right,right+n));
                 }
                 if(mismatch>0&&shape>=0&&SHAPE.charAt(shape^1)==b)
-                    pairedShapes.add(shapeKey(s.substring(i+1,i+1+n)));
+                    pairedShapes.add(shapeKey(s.substring(right,right+n)));
             }
         }
         if(!paired.isEmpty()||!pairedShapes.isEmpty())
@@ -1346,26 +1354,19 @@ final class TermMatcher {
         ArrayList<Integer> positions=new ArrayList<>();
         for(int at=text.indexOf(name);at>=0;at=text.indexOf(name,at+name.length()))positions.add(at);
         if(positions.size()<4)return;
+        int covered=0;
         for(Mention m:mentions){
             if(cancelled.getAsBoolean())return;
             if(m.role.isEmpty())continue;
             int lo=Collections.binarySearch(positions,Math.max(0,m.start-DOCUMENT_TERM_DISTANCE));if(lo<0)lo=-lo-1;
             int hi=Collections.binarySearch(positions,m.start+DOCUMENT_TERM_DISTANCE+1);if(hi<0)hi=-hi-1;
-            if(hi-lo<4)continue;
+            if(hi-lo<4||hi<=covered)continue;
             HashSet<Character> left=new HashSet<>(),right=new HashSet<>();
-            for(int j=lo;j<hi;j++){int x=positions.get(j),y=x+name.length();left.add(x==0?'\0':text.charAt(x-1));right.add(y==text.length()?'\0':text.charAt(y));}
+            for(int j=lo;j<hi;j++){int x=positions.get(j),y=x+name.length();left.add(x==0?'\0':text.charAt(x-1));right.add(y==text.length()?'\0':text.charAt(y));if(left.size()>=3&&right.size()>=3)break;}
             if(left.size()<3||right.size()<3)continue;
-            for(int j=lo;j<hi;j++){int x=positions.get(j);mask.set(x,x+name.length());}
+            for(int j=Math.max(lo,covered);j<hi;j++){int x=positions.get(j);mask.set(x,x+name.length());}
+            covered=hi;
         }
-    }
-    private static boolean occursAtLeastFourTimes(String text,String name){
-        int at=0;
-        for(int count=0;count<4;count++){
-            at=text.indexOf(name,at);
-            if(at<0)return false;
-            at+=name.length();
-        }
-        return true;
     }
     private void resolve(String text,List<List<Mention>> variants,List<Hit> hits,char groupKind){
         if(variants.size()!=2)return;
@@ -1384,13 +1385,7 @@ final class TermMatcher {
                 boolean admissible=true;
                 String canon=many.get(0).name;int d=diff(canon,0,few.get(0).name);
                 if(d<0||near&&share(sounds[canon.charAt(d)],sounds[few.get(0).name.charAt(d)]))continue;
-                boolean crossRole=!shape&&few.size()==1&&few.get(0).person&&canon.length()>=3&&d>0&&
-                    BAD_STEM.indexOf(canon.charAt(0))<0&&!few.get(0).role.isEmpty()&&
-                    many.stream().map(m->m.role).filter(r->!r.isEmpty()).distinct().limit(2).count()==2;
-                if(crossRole&&!near&&many.size()<4)
-                    crossRole=occursAtLeastFourTimes(text,canon);
-                if(near&&!crossRole)continue;
-                if(!few.get(0).person&&!named&&few.size()==1&&(many.size()==2||many.stream().filter(m->!m.role.isEmpty()).limit(2).count()<2)&&
+                if(!named&&few.size()==1&&(many.size()==2||many.stream().filter(m->!m.role.isEmpty()).limit(2).count()<2)&&
                     (few.get(0).role.isEmpty()||many.stream().anyMatch(m->m.role.isEmpty()))){
                     if(many.size()>few.size()&&!few.get(0).intro&&(!few.get(0).role.isEmpty()||many.stream().anyMatch(m->!m.role.isEmpty()))){
                         hits.add(new Hit(few.get(0).start,canon,d,SUSPECTED_TYPO));
@@ -1399,10 +1394,7 @@ final class TermMatcher {
                 }
                 for(Mention rare:few){
                     if(rare.intro){admissible=false;break;}
-                    boolean role=false;
-                    for(Mention m:many)if(!m.role.isEmpty()&&m.role.equals(rare.role)){role=true;break;}
-                    if(shape&&(!named||many.size()<4||!role)
-                        ||!named&&(many.size()<2||canon.length()==2&&many.size()<3||rare.person&&!role&&!crossRole)){admissible=false;break;}
+                    if(!named&&(many.size()<2||canon.length()==2&&many.size()<3)){admissible=false;break;}
                 }
                 if(admissible)for(Mention rare:few)hits.add(new Hit(rare.start,canon,d,ENTITY));
             }
@@ -2004,7 +1996,7 @@ public final class CorrectionCore {
 
         // 缩减倍数涉及整个短语，不能按正则三组分别记录，否则清单会划两次、数字也会错位。
         // 一块 TextBlock 负责整段删除线、一次纠正、单击还原及计数。
-        if ("下降/缩短等不能用倍数表示".equals(explanation)) {
+        if ("下降/缩短等不能直接用倍数表示".equals(explanation)) {
             String originalPhrase = grammarHit.gaps[0] + group1 + grammarHit.gaps[1] + group2
                     + grammarHit.gaps[2] + group3 + grammarHit.gaps[3];
             String correctedPhrase = replacement1 + group2 + replacement3;
@@ -4306,6 +4298,30 @@ public class MainActivity extends AppCompatActivity {
             addRule("(……|…)([ \\u3000]*)(等等|等)(?=[，,。；;！？!?：:]|$)", new String[][]{{null, "", "省略号与‘等’不能并用"}});
 
             // ==========================================
+            // 短语和句末边界限定的日常用法。普通替换不增加修改说明。
+            addRule("(务必)([ 　]*)(一定)(?=要|在|于|按时|及时|尽快|提前|认真|仔细|确认|核对|填写|携带|提交|完成|遵守|保管)", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(一定要)([ 　]*)(务必)(?=在|于|按时|及时|尽快|提前|认真|仔细|确认|核对|填写|携带|提交|完成|遵守|保管)", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(总共)([ 　]*)(一共)(?=花|用|需|有|收|支|付|是|为|共|[0-9一二三四五六七八九十两])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(一共)([ 　]*)(总共)(?=花|用|需|有|收|支|付|是|为|[0-9一二三四五六七八九十两])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(截止日期|截止时间)([ 　]*(?:是|为|定在|定于)[ 　]*(?:(?:[0-9一二三四五六七八九十零〇]{1,4}[年月日号点时分:：/-]){1,6}[0-9]{0,2}|(?:本|下)?(?:周|星期)[一二三四五六日天]|今天|明天|后天|月底|本月底)(?:上午|下午|晚上|中午|晚)?[ 　]*(?:[0-9一二三四五六七八九十两]{1,2}(?:点半?|时|:[0-9]{2}))?[ 　]*)(截止)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(截至到)()((?:目前|现在|今天|昨天|昨日|今日|本月末|上月底|本月底|发稿时|截稿时|记者发稿时))(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{"截至", null, "重复啰嗦"}});
+            addRule("(最迟)([ 　]*(?:应|需|须|必须|请)?(?:在|于)?(?:今天|明天|后天|本周|下周|本月|下月|月底|周[一二三四五六日天]|[0-9]{1,2}月[0-9]{1,2}日)[ 　]*)(最晚)(?=提交|完成|到达|送达|交付|回复|发货|寄出|办理|到账)", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(每人)([ 　]*(?:可|可以|限|最多可?|均可|都可|只能|仅可)?(?:领取|领|购买|购|申请|兑换|获赠)[ 　]*[0-9一二三四五六七八九十两]+(?:份|张|个|次|件|套|本|瓶|盒|袋|元))([ 　]*/人)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(在)([ 　]*(?:收到|接到|提交|确认|完成|签署|签订)(?:货物|商品|快递|包裹|通知|申请|订单|合同|付款|款项|支付|审核)(?:之后|之日)?[ 　]*[0-9一二三四五六七八九十两]+[ 　]*(?:个工作日|天|小时|分钟))([ 　]*之内内)(?=退|发|完|办|提|回|到|送|联|[，。])", new String[][]{{null, "之内", ""}});
+            addRule("(以)([ 　]*(?:实际|最终|最新|当天|当日|现场|官方|系统|页面|订单|结算|支付|到账|合同|发票|录取|审核|公示|公布|短信|书面){1,3}(?:的|显示的|显示|公布的|收到的|通知的)?(?:价格|金额|结果|日期|时间|通知|公告|信息|数据|内容|显示))([ 　]*为准为依据)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "为准", "句式杂糅"}});
+            addRule("(由于受到)([^，,。；;！？!?：:\\n\\r]{1,18}?)(的影响下|影响下)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{"在", "的影响下", "句式杂糅"}});
+            addRule("(是由)([^，,。；;！？!?：:\\n\\r]{1,18}?(?:组成|构成))(而成的)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "的", "句式杂糅"}});
+            addRule("(之所以)([^，,。；;！？!?：:\\n\\r]{1,22}?[，,][ 　]*)(是由于因为|是因为由于)(?=[一-鿿])", new String[][]{{null, "是因为", "句式杂糅"}});
+            addRule("(原因在于)([ 　]*)(是因为|是由于)(?=[一-鿿])", new String[][]{{null, "", "句式杂糅"}});
+            addRule("(目的在于)([ 　]*)(是为了|为了)(?=让|使|提高|提升|减少|降低|保护|避免|保证|确保|方便|解决|帮助|节约|节省|防止|促进|改善|加强|增加|满足|支持|推动)", new String[][]{{null, "", "句式杂糅"}});
+            addRule("(请|请您|请先|请您先)([ 　]*)(登路|登陆)(?=(?:您的|你的|我的|本人的|自己的|该|这个|个人|公司|学校|新的)?(?:账号|帐号|账户|网银|客户端|管理后台|网上银行|电子邮箱|邮箱|系统|小程序))", new String[][]{{null, "登录", ""}});
+            addRule("(输入|填写|核对|修改|重置|确认)([ 　]*(?:您|你|本人|自己)?的?(?:手机|短信|邮件|图形|动态|登录|支付|交易)?)(验证吗)(?=后再|后即|后请|后点|以完成|并点击|并提交|进行验证)", new String[][]{{null, "验证码", ""}});
+            addRule("(开据|开俱)([ 　]*(?:一张|这张|两张|一份|相应的|增值税|电子|纸质|普通|专用){1,3})(发票)", new String[][]{{"开具", null, ""}});
+            addRule("(?<=[一二三四五六七八九十两几这那每0-9])(幅)([ 　]*(?:新配的|新买的|刚配的|黑框|金丝|近视|老花|隐形|防蓝光|太阳|无框|深色|黑色|偏光){1,2})(眼镜|墨镜)(?!的?(?:图|画|照片|海报|插图|设计|广告|宣传|草稿|素描|特写|肖像|展示))", new String[][]{{"副", null, ""}});
+            addRule("(申请|办理|安排|提供|支持|享受)([ 　]*(?:七天|7天|免费|无理由|上门|商品|订单|售后){1,3})(退换贷|退换获)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "退换货", ""}});
+            addRule("(切换|更换|绑定|找回|注册|注销|登录)([ 　]*(?:您|你|本人|自己|个人|原来|之前|新注册|常用)的)(账好|帐好)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "账号", ""}});
+            addRule("(签定)([ 　]*(?:了|过)?(?:一份|这份|该份|两份|新的|正式的|书面的|为期[一二三四五六七八九十两0-9]+年的)?(?:劳动|租赁|购房|买卖|服务|采购|租房|借款|装修|施工|合作|保密))(合同|协议)", new String[][]{{"签订", null, ""}});
+            addRule("(张贴|刊登|发布|登报|报纸上|报刊上|公示栏内|公告栏内)([ 　]*(?:了|一份|一则|一张|相关|这份|这则)?)(松告)(?=$|[，,。；;！？!?：:.、”“]|[一二三四五六七八九十两0-9]+次)", new String[][]{{null, "公告", ""}});
             // 4. 语义重复与成分赘余
             // ==========================================
             final String redundantNumber = "[0-9０-９零〇一二两三四五六七八九十百千万亿]+(?:[.．点][0-9０-９零〇一二两三四五六七八九十]+)?";
@@ -4314,7 +4330,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(大概|大约)((?:有|是|持续了|持续|需要|花了|花费了|耗时|等了)?[ 　]*" + redundantQuantity + "(?:出头)?[ 　]*)(左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
             addRule("(?<!不)(超过|高于|高过|高达|多达)([ 　]*(?:[0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千万亿]+)[ 　]*(?:元|人|名|个|岁|天|年|米|公里|千克|公斤|吨|次|台|辆|本|%|％)?[ 　]*)(以上)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
             addRule("(?<!不)(低于|少于|不足)([ 　]*(?:[0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千万亿]+)[ 　]*(?:元|人|名|个|岁|天|年|米|公里|千克|公斤|吨|次|台|辆|本|%|％)?[ 　]*)(以下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
-            addRule("(截至|截止到)([^，,。；;！？!?：:、\\n]{1,15}?)(为止)", new String[][]{{null, ""}, {"", null}});
+            addRule("(截至|截止到)([^，,。．.；;！？!?：:、\\n]{1,15}?)(为止)", new String[][]{{null, ""}});
             addRule("(互相|相互)( *)(厮打|角逐|探讨|商榷)", new String[][]{{"", null}});
             addRule("(第一|最佳|首要)( *)(首选)", new String[][]{{"", null}});
             addRule("(无时无刻)([ 　]*)(都)(?![ 　]*(?:不|没|未|无|别))", new String[][]{{null, "不"}});
@@ -4384,21 +4400,21 @@ public class MainActivity extends AppCompatActivity {
             addRule("(值得)([ 　]*(?:(?:每个|每位|每一位|所有|全体|广大|各位|各地的|在场的|相关的)?(?:同学|学生|老师|教师|员工|职工|读者|观众|研究人员|科研人员|专家|管理者|决策者|工作人员|成年人|公民|家长|干部|用户|人们|大家|我们|你们|他们|她们|每个人|所有人|每一个人|人)))(?:[ 　]*)(都应该|都应当|都需要|应该|应当)(?=[ 　]*(?:认真|深入|仔细|充分|进一步|反复|共同)?(?:深思|思考|考虑|反思|重视|关注|研究|讨论|探讨|学习|借鉴|警惕|总结)(?:的问题|的现象|的事情|的经验|的教训|的做法|的地方|的事|[，,。；;！？!?：:\\n\\r]|$))", new String[][]{{null, "", "句式杂糅"}});
             addRule("(尽管)([ 　]*(?:(?:遇到|面临|遭遇|面对|碰到|承受|经历)多(?:大|少|么)|(?:有|付出)多(?:大|少)|多么)[^，,。；;！？!?：:\\n\\r“”‘’]{1,22}?)(?=[，,][ 　]*(?:(?:我|你|他|她|我们|你们|他们|她们|大家|团队|公司|企业|学校|项目)[ 　]*)?(?:也|都|仍然|还是|总要|总会|始终))()", new String[][]{{"不管", null, "关联词搭配不当"}});
             addRule("(花(?:费)?(?:了|过)?[ 　]*)([ 　]*)(很大的|非常大的|相当大的)(?=[ 　]*心血(?:才|来|就|终于|去|在|用于|以|于|[，,。；;！？!?：:\\n]|$))", new String[][]{{null, "很多", "搭配不当"}});
-            addRule("(是由于|是因为)([^，,。；;！？!?：:\\n\\r“”‘’]{0,20}?(?:共同努力|不懈努力|精心管理|辛勤劳动|长期奋斗|密切配合))([ 　]*的结果)(?=$|[，,。；;！？!?：:\\n\\r])", new String[][]{{null, "", "句式杂糅"}});
+            addRule("(是由于|是因为)([^，,。．.；;！？!?：:\\n\\r“”‘’]{0,20}?(?:共同努力|不懈努力|精心管理|辛勤劳动|长期奋斗|密切配合))([ 　]*的结果)(?=$|[，,。；;！？!?：:\\n\\r])", new String[][]{{null, "", "句式杂糅"}});
             addRule("(分为|分成)([^，,。；;！？!?：:\\n\\r“”‘’]{0,36}?(?:[0-9一二两三四五六七八九十百千万几数]+|若干|多个|数个)(?:个|项|类|种|大|小)?(?:模块|阶段|环节|类别|类型|层次|步骤|方面|单元|章节|板块|区域|组别))([ 　]*(?:所)?(?:组成|构成))(?=$|[，,。；;！？!?：:\\n\\r])", new String[][]{{null, "", "句式杂糅"}});
             // High-confidence structural hybrids; leave semantic ambiguity to a contextual model.
-            addRule("(原因是(?:由于|因为|由)?)([^，,。；;！？!?：:、\\n\\r“”‘’]{1,28}?)(所致)(?=[，,。；;！？!?：:\\n\\r]|$)", new String[][]{{"原因是", "", "句式杂糅"}});
-            addRule("(是由于|是因为)([^，,。；;！？!?：:、\\n\\r“”‘’]{1,28}?)(所致)(?=[，,。；;！？!?：:\\n\\r]|$)", new String[][]{{"是由", null, "句式杂糅"}});
+            addRule("(原因是(?:由于|因为|由)?)([^，,。．.；;！？!?：:、\\n\\r“”‘’]{1,28}?)(所致)(?=[，,。．；;！？!?：:\\n\\r]|[.](?![0-9A-Za-z])|$)", new String[][]{{"原因是", "", "句式杂糅"}});
+            addRule("(是由于|是因为)([^，,。．.；;！？!?：:、\\n\\r“”‘’]{1,28}?)(所致)(?=[，,。．；;！？!?：:\\n\\r]|[.](?![0-9A-Za-z])|$)", new String[][]{{"是由", null, "句式杂糅"}});
             addRule("(?<![\\u4e00-\\u9fffA-Za-z0-9])((?:(?:多年来|长期以来|长期|曾经|曾|一直|一度|过去|此前)[ 　]*){0,2}被)((?:(?!在|处于|置于|认为|视为|看作|当作|要求|安排|让|使|将|把|被|的|下|所)[\\u4e00-\\u9fff]){1,16}?(?:所)?(?:束缚|约束|限制|控制|支配|压迫))(下)(?=的(?:人们|人群|人员|人|群众|民众|居民|员工|学生|地区|城市|国家|社会|企业|组织)(?:逐渐|开始|终于|已经|也|都|仍|重新|正在|得以|恢复|获得|摆脱|走出|变得|意识到|觉悟|迎来|陷入|无法|能够|不能))", new String[][]{{null, "", "句式杂糅"}});
             addRule("(养活)([ 　]*(?:了|着)?[ 　]*(?:一家人|全家人?|自己|家人|父母|妻儿|儿女|孩子|子女|(?:[一二两三四五六七八九十几数0-9]+)(?:个|名|位)(?:孩子|子女|家人|老人|亲人)|(?:我|你|他|她|我们|你们|他们|她们)(?:自己|的(?:家人|父母|孩子|子女))?))(的生活)(?=$|[，,。；;！？!?：:\\n\\r])", new String[][]{{null, "", "搭配不当"}});
-            addRule("(原因是(?:由于|因为|由))([^，,。；;！？!?：:\\n]{1,28}?)(所?造成的|所?导致的|所?引起的|所?诱发的|所?引发的|所?触发的)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"原因是", "", "句式杂糅"}});
-            addRule("(原因是)((?!由)[^，,。；;！？!?：:\n]{1,28}?)(所?造成的|所?导致的|所?引起的|所?诱发的|所?引发的|所?触发的|造成|导致|引起|诱发|引发|触发)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "句式杂糅"}});
-            addRule("(是由于|是因为)([^，,。；;！？!?：:\n]{1,40}?)(所导致的|所造成的|所引起的|所决定的)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{"是由", null, "句式杂糅"}});
+            addRule("(原因是(?:由于|因为|由))([^，,。．.；;！？!?：:\\n]{1,28}?)(所?造成的|所?导致的|所?引起的|所?诱发的|所?引发的|所?触发的)(?=[，,。．；;！？!?：:\\n]|[.](?![0-9A-Za-z])|$)", new String[][]{{"原因是", "", "句式杂糅"}});
+            addRule("(原因是)((?!由)[^，,。．.；;！？!?：:\n]{1,28}?)(所?造成的|所?导致的|所?引起的|所?诱发的|所?引发的|所?触发的|造成|导致|引起|诱发|引发|触发)(?=[，,。．；;！？!?：:\n]|[.](?![0-9A-Za-z])|$)", new String[][]{{null, "", "句式杂糅"}});
+            addRule("(是由于|是因为)([^，,。．.；;！？!?：:\n]{1,40}?)(所导致的|所造成的|所引起的|所决定的)(?=[，,。．；;！？!?：:\n]|[.](?![0-9A-Za-z])|$)", new String[][]{{"是由", null, "句式杂糅"}});
             addRule("((?<!在)受)([^，,。；;！？!?：:\\n]{1,24}?影响)(下)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{null, "", "句式杂糅"}});
             addRule("(对于)([^，,。；;！？!?：:\\n]{1,16}?)(看来)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"在", null, "“对于……看来”应改为“在……看来”或“对于……来说”"}});
             addRule("(对)([^，,。；;！？!?：:\\n]{1,20}?)(没(?:有)?引起重视|未引起重视)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{null, "没有重视", "句式杂糅"}, {null, "没重视", "句式杂糅"}, {null, "未重视", "句式杂糅"}});
             addRule("(听到|听见)([^，,。；;！？!?：:\\n]{1,24}?的消息)(传来)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{null, "", "句式杂糅"}});
-            addRule("(比)(?!赛|较|例|如|方|值|率|重|特|照|喻|拟|邻|丘|翼|目|肩|及|附|索)([^，,。；;！？!?：:\\n]{1,20}?)(相比)", new String[][]{{"与", null, "句式杂糅"}, {null, "", "句式杂糅"}});
+            addRule("(?<![价占配评环同反正对类相无攀])(比)(?!赛|较|例|如|方|值|率|重|特|照|喻|拟|邻|丘|翼|目|肩|及|附|索)([^，,。．.；;！？!?：:\\n]{1,20}?)(相比)", new String[][]{{"与", null, "句式杂糅"}});
             addRule("(?<![\u4E00-\u9FFFA-Za-z0-9])(根据|依据)([^，,。；;！？!?：:\n]{1,36}?(?:实际|情况|状况|条件|特点|现实|现状))([ 　]*出发)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{"从", null, "句式杂糅"}, {null, "", "句式杂糅"}});
             addRule("(最好)([^，,。；;！？!?：:\n]{1,24}?)(比较合适)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "句式杂糅"}, {"", null, "句式杂糅"}});
             addRule("(是受)([^，,。；;！？!?：:\n]{1,36}?)(?:的)?影响(?:所)?(造成的|导致的|引起的)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{"是由", null, "句式杂糅"}});
@@ -4407,7 +4423,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(付出(?:了)?)([^，,。；;！？!?：:\n]{1,36}?)(作为代价|做为代价|为代价)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "句式杂糅"}});
             addRule("(这要看)([^，,。；;！？!?：:\n]{1,30}?)(所决定的)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "句式杂糅"}});
             addRule("((?:主要|根本)?原因(?:主要)?是)([^，,。；;！？!?：:\n]{1,30}?(?:共同|综合|相互)?作用)(的结果)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "句式杂糅"}});
-            addRule("(是因为)([^，,。；;！？!?：:、\\n]{1,20}?)(的原因|的缘故)", new String[][]{{null, ""}});
+            addRule("(是因为)([^，,。；;！？!?：:、\\n]{1,20}?)(的原因|的缘故)(?=$|[吧吗呢啊呀么嘛]|[，,。．.；;！？!?：:、…“”\\n])", new String[][]{{null, ""}});
             addRule("(围绕(?:[ 　]*以)?)([^，,。；;！？!?：:\\n]{1,24}?)(为中心|为主题|为核心|为目标)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"以", null, "句式杂糅"}});
             addRule("(从(?:[ 　]*以)?)([^，,。；;！？!?：:\\n]{1,24}?)(为出发点)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"以", null, "句式杂糅"}});
             addRule("(打着(?:[ 　]*以)?)([^，,。；;！？!?：:\\n]{1,24}?)(为幌子)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"以", null, "句式杂糅"}});
@@ -4440,7 +4456,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(被)([ 　]*(?:(?:更|更加|最|较|很|非常|十分|特别|极其|格外|相当|比较|太|过于|极为|颇为|如此|尤其|倍加|异常|尤为|无比)[ 　]*)?(?:(?:严厉|严苛|严酷|残酷|残忍|无情)(?:[ 　]*(?:而|且|又)[ 　]*(?:严厉|严苛|严酷|残酷|残忍|无情))?|苛刻|严峻|严重|沉重|狠|重|狠毒|过分|过度|猛烈|激烈|恶毒|恶劣|无理|不公|不公正|不合理|惨痛|可怕|残暴)[ 　]*)(的)(?=[ 　]*(?:惩罚|处罚|处分|惩戒|责罚|批评|指责|责备|谴责|训斥|责难|制裁|羞辱|侮辱|折磨|打击|打压)(?:了)?(?=$|[，,。；;！？!?：:\n]))", new String[][]{{"受到", null, "搭配不当"}});
             addRule("(被)([ 　]*(?:(?:更|更加|最|较|很|非常|十分|特别|极其|格外|相当|比较|太|过于|极为|颇为|如此|尤其|倍加|异常|尤为|无比)[ 　]*)?(?:(?:严厉|严苛|严酷|残酷|残忍|无情)(?:[ 　]*(?:而|且|又)[ 　]*(?:严厉|严苛|严酷|残酷|残忍|无情))?|苛刻|严峻|严重|沉重|狠|重|狠毒|过分|过度|猛烈|激烈|恶毒|恶劣|无理|不公|不公正|不合理|惨痛|可怕|残暴)[ 　]*)(得)(?=[ 　]*(?:惩罚|处罚|处分|惩戒|责罚|批评|指责|责备|谴责|训斥|责难|制裁|羞辱|侮辱|折磨|打击|打压)(?:了)?(?=$|[，,。；;！？!?：:\n]))", new String[][]{{"受到", "的", "搭配不当"}});
             addRule("(发挥)([ \\u3000]*(?:着|了)?[ \\u3000]*(?:(?:越来越|十分|非常|特别|极其|相当|更加|更)[ \\u3000]*)?(?:重要|关键|积极|巨大|显著|不可替代)的[ \\u3000]*)(地位)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{null, "作用", "搭配不当"}});
-            addRule("(降低)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:自己|我们|他们|学生|员工|家庭|企业|群众)的)?(?:生活|学习|工作|学业|经济|心理|精神)?[ \\u3000]*)(负担)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"减轻", null, "搭配不当"}});
+            addRule("(降低)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:自己|我们|他们|学生|员工|家庭|企业|群众)的)?(?:生活|学习|工作|学业|经济|心理|精神)?[ \\u3000]*)(负担)(?=$|[.](?![0-9A-Za-z])|[，,。．；;！？!?：:、\\n了后时])", new String[][]{{"减轻", null, "搭配不当"}});
             addRule("(减轻)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:企业|公司|项目|产品)的)?(?:生产|制造|运营|运输|研发|采购|交易|时间)?[ \\u3000]*)(成本)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"降低", null, "搭配不当"}});
             addRule("(增强)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:自己|我们|他们|学生|员工)的)?(?:专业|业务|科学|文化)?[ \\u3000]*)(知识)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"增长", null, "搭配不当"}});
             addRule("(改进|改善)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:自己|我们|他们|学生|员工)的)?[ \\u3000]*)(缺点|错误)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"改正", null, "搭配不当"}});
@@ -4516,7 +4532,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("((?:我|你|您|他|她|它|我们|你们|他们|她们|大家|自己|谁|还|正|已经|仍然))([ 　]*)(再)(?=[ 　]*(?:" + locations + ")(?:里|内|中|外)?(?:[，,。；;！？!?：:\n]|$|办公|工作|休息|睡觉|学习|等待|吃饭|住宿|开会))", new String[][]{{null, "在"}});
             addRule("(在)( *)(次|度)(?=$|[，,。；;！？!?：:\\n]|出现|发生|出发|进入|返回|离开|重逢|见面|来到|出席|参加|强调|说明|提醒|提出|拒绝|尝试|确认|检查|上涨|下降|提高|降低|获得|失去|当选|获奖|夺冠|冲高|回落)", new String[][]{{"再", null}});
             addRule("(在)( *)(三)(?=考虑|叮嘱|强调|犹豫|确认|要求|请求|推辞|声明|警告|追问|申明)", new String[][]{{"再", null}});
-            addRule("(?<![未不已将])(截止)()()(?=[ 　]*(?:目前|现在|当前|当下|发稿(?:时|前)?|此时|此刻|(?:今|昨|明|当|本|去|上|下|次)个?(?:年|月|日|天|晚|夜|早|晨|午|周|季度)|前[日天](?=[ 　]*(?:[，,。；;！？!?：:\\n]|已|已经|共|累计|上午|下午|中午|晚|[0-9]+[时点]))|(?:[12][0-9]{3}|[零〇一二三四五六七八九]{4}|[0-9]{2})(?:年|[/\\-.](?:1[0-2]|0?[1-9]))|(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])月|(?:[12][0-9]|3[01]|0?[1-9]|三十一?|二十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二三四五六七八九])[日号]|(?:上午|下午|中午|凌晨|晚上|晚间)?(?:[01]?[0-9]|2[0-4])[时点]|(?:上午|下午|中午|凌晨|晚上|晚间)[一二两三四五六七八九十]+[时点]|上午|下午|中午|年底|月底|年末|月末|季末|周末|上半年|下半年|第?[一二三四1-4]季度))", new String[][]{{"截至", null}});
+            addRule("(?<![未不已将])(?<!报名|申请|提交|投标|征稿|收稿|缴费|缴款|登记|受理|申报|预售|售票|投票|活动|时间|期限)(截止)()()(?![ 　0-9零〇一二三四五六七八九十年月日号时点分本周星期上下今明后晚午天至:/.-]{1,24}(?:报名|申请|提交|投标|征稿|收稿|缴费|缴款|登记|受理|申报|交稿|投票|交费|交款))(?=[ 　]*(?:目前|现在|当前|当下|发稿(?:时|前)?|此时|此刻|(?:今|昨|明|当|本|去|上|下|次)个?(?:年|月|日|天|晚|夜|早|晨|午|周|季度)|前[日天](?=[ 　]*(?:[，,。；;！？!?：:\\n]|已|已经|共|累计|上午|下午|中午|晚|[0-9]+[时点]))|(?:[12][0-9]{3}|[零〇一二三四五六七八九]{4}|[0-9]{2})(?:年|[/\\-.](?:1[0-2]|0?[1-9]))|(?:1[0-2]|0?[1-9]|十[一二]?|[一二三四五六七八九])月|(?:[12][0-9]|3[01]|0?[1-9]|三十一?|二十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二三四五六七八九])[日号]|(?:上午|下午|中午|凌晨|晚上|晚间)?(?:[01]?[0-9]|2[0-4])[时点]|(?:上午|下午|中午|凌晨|晚上|晚间)[一二两三四五六七八九十]+[时点]|上午|下午|中午|年底|月底|年末|月末|季末|周末|上半年|下半年|第?[一二三四1-4]季度))", new String[][]{{"截至", null, ""}});
             addRule("(我|我们|咱们|本人|我司|鄙人)([ \\u3000]*(?:一定|必定|必将|会|将|要|愿|愿意|乐意)?[ \\u3000]*)(鼎力)(?=[ \\u3000]*(?:相助|支持|协助))", new String[][]{{null, "大力", "‘鼎力’是敬辞，只能用于对方"}});
 
             // ==========================================
@@ -4541,36 +4557,36 @@ public class MainActivity extends AppCompatActivity {
             addRule("(?:(?<=数万|几万|上万)|(?<=数十万|数百万))(名[ 　]*)()(人群)", new String[][]{{"人", ""}});
             addRule("(?:(?<=数万|几万|上万)|(?<=数十万|数百万))(名)([ 　]*(?:热情|激动|围观|欢呼|聚集|现场|当地|愤怒|兴奋|前来|等候|等待|好奇|抗议|游行|观看|参与|参会|到场)的?[ 　]*)(人群)", new String[][]{{null, "群众"}});
 
-            addRule("(下降(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(下降(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(下降(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(下降(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(下降(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(降低(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(降低(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(降低(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(降低(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(降低(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减少(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减少(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(减少(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减少(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减少(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减小(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减小(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(减小(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减小(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(减小(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩小(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩小(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩小(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩小(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩小(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩短(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "百分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩短(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的1/", "", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩短(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "二分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩短(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的二", "分之一", "下降/缩短等不能用倍数表示"}});
-            addRule("(缩短(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "分之一", "下降/缩短等不能用倍数表示"}});
+            addRule("(下降(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(下降(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(下降(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(下降(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(下降(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(降低(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(降低(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(降低(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(降低(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(降低(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"降至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减少(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减少(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减少(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减少(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减少(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减小(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减小(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减小(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减小(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(减小(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"减至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩小(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩小(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩小(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩小(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩小(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩短(?:了)?[ 　]*)()(100[ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "百分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩短(?:了)?[ 　]*)(" + decreaseArabic + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的1/", "", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩短(?:了)?[ 　]*)()(两[ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "二分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩短(?:了)?[ 　]*两)([百千万亿][零〇一二两三四五六七八九十百千万亿]*)([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的二", "分之一", "下降/缩短等不能直接用倍数表示"}});
+            addRule("(缩短(?:了)?[ 　]*)(" + decreaseScaled + "|" + decreaseChinese + ")([ 　]*倍)" + decreaseEnd, new String[][]{{"缩短至原来的", "分之一", "下降/缩短等不能直接用倍数表示"}});
             
             String[] weekdays = {"", "一", "二", "三", "四", "五", "六", "日"};
             for (int i = 1; i <= 7; i++) addRule("(?<![0-9零〇一二两三四五六七八九十百千万亿第])(星期|周|礼拜)( *)(" + i + ")(?=$|[\\s，,。；;！？!?：:、”’）)]|上午|下午|晚上|早上|凌晨|中午|早晨|晚间|见面|开会|放假|休息|上班)", new String[][]{{null, weekdays[i]}});
@@ -4628,14 +4644,14 @@ public class MainActivity extends AppCompatActivity {
             // "梦幻般地起伏"：般+地+动词为状语结构。
             addProtectedTargetPattern("(?:般)(地)(?=[ 　]*(?:起伏|交错|流动|涌动|浮现|蔓延|展开|延伸|旋转|飞舞|飘荡|摇摆|闪烁|跳动|变化))");
             // Three-platform shared additions; keep uncommon false positives in the exact whitelist.
-            addRule("(启用)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:一位|两位|几位|一批|多名|年轻的|新来的|优秀的|有经验的)[ \\u3000]*){1,2})(演员|导演|教练|干部|新人)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"起用", null, ""}});
+            addRule("(启用)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:一位|两位|几位|一批|多名|年轻的|新来的|优秀的|有经验的)[ \\u3000]*){1,2})(演员|导演|教练|干部|新人)(?=$|[.](?![0-9A-Za-z])|[，,。．；;！？!?：:、\\n了后时])", new String[][]{{"起用", null, ""}});
             addRule("(起用)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:这台|那台|一台|两台|新的|新建的|备用的|全新的)[ \\u3000]*){0,2})(设备|机器|系统|机场|印章|账号|账户)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"启用", null, ""}});
-            addRule("(登陆)([ \\u3000]*(?:(?:个人的|自己的|官方网站的|指定的|学校的|公司的|新的|该)[ \\u3000]*){1,2})(账号|账户|网站|网页)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"登录", null, ""}});
+            addRule("(登陆)([ \\u3000]*(?:(?:个人的|自己的|官方网站的|指定的|学校的|公司的|新的|该)[ \\u3000]*){1,2})(账号|账户|网站|网页)(?=$|[.](?![0-9A-Za-z])|[，,。．；;！？!?：:、\\n了后时])", new String[][]{{"登录", null, ""}});
             addRule("(召开)([ 　]*(?:了|过)?[ 　]*(?:(?:一次|一场|两场|大型的|隆重的|盛大的|年度的|简短的)[ 　]*){0,2})(开幕式|闭幕式|颁奖典礼|婚礼|毕业典礼)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"举行", null, "典礼、仪式用“举行”，“召开”用于会议"}});
             addRule("(召开)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:一期|两期|多期|一次|一场|大型的|面向青年的)[ \\u3000]*){1,2})(培训班|训练班|展览)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"举办", null, "培训班、展览用“举办”"}});
             addRule("(之所以)([^，,。；;！？!?：:\\n]{2,24}[，,][ \\u3000]*)(为的是)(?=让|使|保证|确保|提高|降低|减少|增加|帮助|保护|便于|方便|避免|防止)", new String[][]{{"", null, ""}});
             // 规则1：纠正“幅”误用（针对成对、成套物品）。形容词已改为可选且支持任意修饰语
-            addRule("(?<=[一二两三四五六七八九十几这那0-9])(幅)([ \\u3000]*(?:[^，,。；;！？!?：:\\n]{1,15}的[ \\u3000]*)?)(眼镜|墨镜|手套|耳环|对联|耳机)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"副", null, "成对、成套的物品用“副”"}});
+            addRule("(?<=[一二两三四五六七八九十几这那0-9])(幅)([ \\u3000]*(?:[^，,。；;！？!?：:\\n]{1,15}的[ \\u3000]*)?)(眼镜|墨镜|手套|耳环|对联|耳机)(?=$|[.](?![0-9A-Za-z])|[，,。．；;！？!?：:、\\n了后时])", new String[][]{{"副", null, "成对、成套的物品用“副”"}});
 
             // 规则2：纠正“副”误用（针对图画、字画类物品）。形容词已改为可选且支持任意修饰语
             addRule("(?<=[一二两三四五六七八九十几这那0-9])(副)([ \\u3000]*(?:[^，,。；;！？!?：:\\n]{1,15}的[ \\u3000]*)?)(油画|图画|画卷|地图|山水画|字画|水墨画|照片)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"幅", null, "图画、字画等用“幅”"}});
@@ -6314,10 +6330,9 @@ public class MainActivity extends AppCompatActivity {
         if (savedInstanceState == null) restoreScreenState(null); else restoreScreenState(savedInstanceState);
         if (savedInstanceState == null) handleIntent(getIntent());
         android.widget.ImageButton edition = findViewById(R.id.btnEdition);
-        int editionPadLeft = edition.getPaddingLeft(), editionPadTop = edition.getPaddingTop();
-        int editionPadRight = edition.getPaddingRight(), editionPadBottom = edition.getPaddingBottom();
-        edition.setBackground(new EditionRippleDrawable());
-        edition.setPadding(editionPadLeft, editionPadTop, editionPadRight, editionPadBottom);
+        installSwitchRipple(edition, false);
+        installSwitchRipple(rbFast, true);
+        installSwitchRipple(rbPro, true);
         applyEdition(edition, sp.getBoolean("lanEdition", false));
         edition.setOnClickListener(v -> {
             boolean lan = !sp.getBoolean("lanEdition", false);
@@ -6371,9 +6386,16 @@ public class MainActivity extends AppCompatActivity {
         header.setOnClickListener(v -> setCollapsed.accept(card.getVisibility() == View.VISIBLE));
     }
 
-    // Public Android APIs cannot set the native ripple duration. Use a small stateful
-    // drawable: 90% nominal radius, approximately 95% of the reference animation durations.
-    private static final class EditionRippleDrawable extends android.graphics.drawable.Drawable {
+    private static void installSwitchRipple(View view, boolean radio) {
+        int start=view.getPaddingStart(),top=view.getPaddingTop(),end=view.getPaddingEnd(),bottom=view.getPaddingBottom();
+        view.setBackground(new SwitchRippleDrawable(radio, view.getResources().getDisplayMetrics().density));
+        view.setPaddingRelative(start, top, end, bottom);
+    }
+    // Match press and release timing, preserving the native radio indicator and checked state.
+    private static final class SwitchRippleDrawable extends android.graphics.drawable.Drawable {
+        private final boolean radio;
+        private final float density;
+        SwitchRippleDrawable(boolean radio,float density){this.radio=radio;this.density=density;}
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private android.animation.ValueAnimator animator;
         private float radiusFraction, opacity;
@@ -6397,7 +6419,7 @@ public class MainActivity extends AppCompatActivity {
             final float fromRadius = radiusFraction, fromOpacity = opacity;
             final boolean enter = pressed;
             animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
-            animator.setDuration(enter ? 214L : 143L);
+            animator.setDuration(enter ? 220L : 147L);
             animator.setInterpolator(new android.view.animation.DecelerateInterpolator());
             animator.addUpdateListener(value -> {
                 float t = (float) value.getAnimatedValue();
@@ -6412,10 +6434,17 @@ public class MainActivity extends AppCompatActivity {
         @Override public void draw(android.graphics.Canvas canvas) {
             if (opacity <= 0f || getBounds().isEmpty()) return;
             android.graphics.Rect bounds = getBounds();
-            paint.setColor(Color.BLACK);
+            View view=getCallback() instanceof View ? (View)getCallback() : null;
+            boolean night=view!=null&&(view.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            paint.setColor(night ? Color.WHITE : Color.BLACK);
             paint.setAlpha(Math.round(26f * opacity * drawableAlpha / 255f));
-            float radius = (float) Math.hypot(bounds.width(), bounds.height()) * .45f * radiusFraction;
-            canvas.drawCircle(bounds.exactCenterX(), bounds.exactCenterY(), radius, paint);
+            float cx=bounds.exactCenterX(), radius=(float)Math.hypot(bounds.width(),bounds.height())*.45f;
+            if(radio){
+                float inset=Math.min(bounds.width()*.5f,16f*density);
+                cx=view!=null&&view.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL ? bounds.right-inset : bounds.left+inset;
+                radius=Math.min(bounds.height()*.48f,22f*density);
+            }
+            canvas.drawCircle(cx, bounds.exactCenterY(), radius*radiusFraction, paint);
         }
         @Override public void jumpToCurrentState() {
             if (animator != null) animator.cancel();
@@ -9392,7 +9421,7 @@ mkdir -p "app/src/main/res/values-night"
 cat > "app/src/main/res/values-night/colors.xml" <<'DEDEDE_SOURCE_EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="history_menu_bg">#5C6168</color><color name="history_menu_ink">#D7DBDF</color>
+    <color name="history_menu_bg">#E65C6168</color><color name="history_menu_ink">#D7DBDF</color>
     <color name="bg_color">#121212</color>
     <color name="custom_rule_action">#9AC4A3</color>
     <color name="card_bg">#1E1E1E</color>
@@ -9422,7 +9451,7 @@ mkdir -p "app/src/main/res/values"
 cat > "app/src/main/res/values/colors.xml" <<'DEDEDE_SOURCE_EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="history_menu_bg">#CDCDCD</color><color name="history_menu_ink">#626870</color>
+    <color name="history_menu_bg">#E6CDCDCD</color><color name="history_menu_ink">#626870</color>
     <color name="icon_bg">#2196F3</color>
     <color name="bg_color">#F8F9FA</color>
     <color name="custom_rule_action">#568060</color>
@@ -10849,6 +10878,28 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 限 高正阳的神躯 4 身
 限 神王的整个神躯 5 身
 限 神王半个神躯 4 身
+限 李玮峰 1 伟
+限 工作室万游引力 4 有
+限 女人节 2 街
+限 播客 0 博
+限 个唱 0 歌
+限 百仕通 1 事
+限 两任一 1 人
+限 股惑 1 蛊
+限 走道窗 1 到
+限 院景 0 愿
+限 酱太 0 强
+限 酱多 0 强
+限 拌好 0 办
+限 拌了 0 办
+限 干炒 0 乾
+限 油了点 0 有
+限 粘盒 0 年
+限 滑鸡 1 雞
+限 （太小） 1 大
+限 炳皓 1 浩
+限 维基泄密 2 解
+限 皇太吉 2 极
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
