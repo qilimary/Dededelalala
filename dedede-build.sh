@@ -46,8 +46,8 @@ android {
         applicationId "com.app.dededi.pte"
         minSdk 24
         targetSdk 36
-        versionCode 53
-        versionName "5.3"
+        versionCode 54
+        versionName "5.4"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags ""; arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -6392,11 +6392,17 @@ public class MainActivity extends AppCompatActivity {
         int apply(String text,List<List<TextBlock>> rows){
             rebase(text);Map<String,Entry> map=new HashMap<>();int max=0;
             for(Entry e:entries){map.put(key(e.at,e.block),e);max=Math.max(max,e.block.reviewNumber);}
+            Set<Integer> reserved=new HashSet<>();for(Entry e:entries)if(e.block.reviewNumber>0)reserved.add(e.block.reviewNumber);
+            for(List<TextBlock> row:rows)for(TextBlock b:row)if(b.isMutable)max=Math.max(max,b.reviewNumber);
             Set<String> used=new HashSet<>();Set<Integer> ids=new HashSet<>();int at=0;
             for(List<TextBlock> row:rows)for(TextBlock b:row){String k=key(at,b);Entry e=b.isMutable?map.get(k):null;
-                if(e!=null&&used.add(k)){TextBlock old=e.block;b.current=old.current;b.reviewed=old.reviewed;b.userModified=old.userModified;
-                    if(old.reviewNumber>0&&ids.add(old.reviewNumber))b.reviewNumber=old.reviewNumber;}
-                if(b.isMutable&&b.reviewNumber<=0)b.reviewNumber=++max;
+                if(b.isMutable){
+                    int number=b.reviewNumber;b.reviewNumber=0;
+                    if(e!=null&&used.add(k)){TextBlock old=e.block;b.current=old.current;b.reviewed=old.reviewed;b.userModified=old.userModified;
+                        if(old.reviewNumber>0&&ids.add(old.reviewNumber))b.reviewNumber=old.reviewNumber;}
+                    if(b.reviewNumber<=0&&number>0&&!reserved.contains(number)&&ids.add(number))b.reviewNumber=number;
+                    if(b.reviewNumber<=0){b.reviewNumber=++max;ids.add(b.reviewNumber);}
+                }
                 at+=b.original.length();}
             int unmatched=0;for(Entry e:entries)if((e.block.reviewed||e.block.userModified)&&!used.contains(key(e.at,e.block)))unmatched++;
             return unmatched;
@@ -7271,6 +7277,10 @@ public class MainActivity extends AppCompatActivity {
         if(control==null) return;
         control.navigateOffset(target);
     }
+    private void navigateCorrectionTarget(TextView textView,CorrectionNavSpan target) {
+        ReturnToTopControl control=textView==expandedEditText?editorReturnTop:outputReturnTop;
+        if(control!=null && target!=null)control.jump(target);
+    }
     private final class ReturnToTopControl {
         private final ScrollView scroll;
         private final android.widget.ImageButton button, previous, next;
@@ -7317,7 +7327,7 @@ public class MainActivity extends AppCompatActivity {
             button.setOnTouchListener(keepVisible);
             previous.setOnTouchListener(keepVisible); next.setOnTouchListener(keepVisible);
             scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-                if(b-t!=ob-ot)positionGroup();
+                if(t!=ot||b!=ob||r-l!=or-ol)positionGroup();
                 if(buttonVisible()&&!pastCorrectionList())hide();
             });
             boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
@@ -7435,11 +7445,22 @@ public class MainActivity extends AppCompatActivity {
         private void positionGroup(){
             if(!(group.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams))return;
             android.widget.FrameLayout.LayoutParams lp=(android.widget.FrameLayout.LayoutParams)group.getLayoutParams();
-            // Bottom-aligned group: compensate for its new height and move its centre down
-            // by 5% of the visible scroll viewport, clamped so the lower arrow never clips.
+            // Both modes share the same screen anchor, rather than a percentage of
+            // their very different scroll heights. Lift the editor's old bottom
+            // anchor slightly (about 2%); respect the main body's bottom padding.
+            View root=findViewById(R.id.mainContentFrame), body=findViewById(R.id.mainBody);
+            View parent=(View)group.getParent();
+            if(root.getHeight()<=0||parent.getHeight()<=0)return;
+            int[] rootPosition=new int[2], parentPosition=new int[2];
+            root.getLocationInWindow(rootPosition); parent.getLocationInWindow(parentPosition);
+            int inset=Math.max(body.getPaddingBottom(),Math.round(root.getHeight()*.02f));
             boolean arrows=previous.getVisibility()==View.VISIBLE;
-            int oldHeight=dpPx(arrows?144f:72f), newHeight=dpPx(arrows?125f:57f);
-            int bottom=Math.max(0,dpPx(12f)+(oldHeight-newHeight)/2-Math.round(scroll.getHeight()*.05f));
+            int groupHeight=dpPx(41f)+(arrows?2*dpPx(42f):group.getPaddingBottom());
+            // Preserve the circle centre even if there are no correction arrows.
+            int anchorBottom=rootPosition[1]+root.getHeight()-inset
+                    -(arrows?0:dpPx(42f)-group.getPaddingBottom());
+            int bottom=Math.max(0,Math.min(Math.max(0,parent.getHeight()-groupHeight),
+                    parentPosition[1]+parent.getHeight()-anchorBottom));
             if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
         }
         private ArrayList<CorrectionNavSpan> targets() {
@@ -7580,7 +7601,7 @@ public class MainActivity extends AppCompatActivity {
             group.removeCallbacks(fadeLater);group.removeCallbacks(hideLater);group.removeCallbacks(refreshButtons);group.animate().cancel();
             group.setVisibility(View.GONE);group.setAlpha(1f);
         }
-        void reset() { endGesture(false);anchorOrder=-1;clearNavFlash();hide(); }
+        void reset() { endGesture(false);anchorOrder=-1;clearNavFlash();if(editor)editorNavigationGeneration++;hide(); }
     }
 
     private void observeReturnTopGesture(MotionEvent event) {
@@ -8156,6 +8177,7 @@ public class MainActivity extends AppCompatActivity {
                 if (isCheckingMain || isEditorSelfModifying) {touched.clear();return;}
                 for(Object span:touched)editable.removeSpan(span);touched.clear();
                 pruneNavSpans(editable);
+                editorNavigationGeneration++;
                 if(editorReturnTop!=null){editorReturnTop.clearNavFlash();if(editorReturnTop.buttonVisible())editorReturnTop.group.post(editorReturnTop.refreshButtons);}
                 for (ClauseLink link : currentClauseLinks) {
                     boolean anyValid = false;
@@ -8341,9 +8363,21 @@ public class MainActivity extends AppCompatActivity {
     private void restoreEditorState(Stack<EditorState> source, Stack<EditorState> destination, boolean undo) {
         if (source.isEmpty()) return; if(editorReturnTop!=null)editorReturnTop.reset(); int scrollY = editorScrollView.getScrollY(); pushState(destination, new EditorState(new SpannableStringBuilder(expandedEditText.getText()), expandedEditText.getSelectionStart())); EditorState state = source.pop();
         isEditorSelfModifying = true; expandedEditText.setText(state.text);
-        for(ClauseLink link:currentClauseLinks)link.isDead=expandedEditText.getText().getSpanStart(link.listMarkerSpan)<0;
-        isEditorSelfModifying = false; expandedEditText.setSelection(Math.max(0, Math.min(state.selectionStart, expandedEditText.length()))); editorScrollView.post(() -> editorScrollView.scrollTo(0, Math.max(0, scrollY)));
-        if (undo && state.text.toString().equals(originalEditorText)) { isManuallyEditedOut = originalIsManuallyEdited; if (!isManuallyEditedOut) { renderFinalBlocks(); isEditorSelfModifying = true; expandedEditText.setText(lastEditorSpannable); isEditorSelfModifying = false; } }
+        // Undo snapshots retain the actual anchor objects. Re-evaluate them rather
+        // than rebuilding the result (which would invalidate the redo snapshot links).
+        for(ClauseLink link:currentClauseLinks){
+            boolean valid=false; Editable text=expandedEditText.getText();
+            if(text.getSpanStart(link.listMarkerSpan)>=0)for(TargetSpan target:link.targetSpans){
+                int a=text.getSpanStart(target), b=text.getSpanEnd(target);
+                if(a>=0&&b>=a&&b<=text.length()&&text.subSequence(a,b).toString().equals(target.expected)){valid=true;break;}
+            }
+            link.isDead=!valid;
+        }
+        if (undo && state.text.toString().equals(originalEditorText)) isManuallyEditedOut = originalIsManuallyEdited;
+        isEditorSelfModifying = false;
+        expandedEditText.setSelection(Math.max(0, Math.min(state.selectionStart, expandedEditText.length())));
+        final long navigation=editorNavigationGeneration;
+        editorScrollView.post(() -> {if(navigation==editorNavigationGeneration&&isEditorOpen)editorScrollView.scrollTo(0,Math.max(0,scrollY));});
     }
 
     private void updateInputEditorWordCount() {
@@ -9411,22 +9445,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private AlertDialog buildEditChoiceDialog(TextBlock block, String[] options, int whitelistIndex, android.content.DialogInterface.OnClickListener listener) {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("手动修改 (当前：" + block.current + ")").setItems(options, listener).create();
-        dialog.setOnShowListener(ignored -> {
-            android.widget.ListView list = dialog.getListView();
-            if (list == null) return;
-            list.post(() -> {
-                int first = list.getFirstVisiblePosition();
-                View row = list.getChildAt(whitelistIndex - first);
-                if (row instanceof TextView) {
-                    TextView text = (TextView) row;
-                    text.setTextColor(0xFF9E9E9E);
-                    text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                    text.setPaintFlags(text.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("手动修改 (当前：" + block.current + ")");
+        // Keep AppCompat's original item appearance; only tighten the vertical
+        // spacing. Separate the whitelist view type so recycled rows retain
+        // the proper colour, size and underline even in a scrolling dialog.
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<String>(
+                builder.getContext(), androidx.appcompat.R.layout.select_dialog_item_material,
+                android.R.id.text1, options) {
+            @Override public int getViewTypeCount(){return 2;}
+            @Override public int getItemViewType(int position){return position==whitelistIndex?1:0;}
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parent){
+                View row=super.getView(position,convertView,parent);
+                if(convertView==null){
+                    int minimum=row.getMinimumHeight();
+                    row.setMinimumHeight(Math.max(dpPx(44f),Math.round(minimum*.92f)));
+                    row.setPaddingRelative(row.getPaddingStart(),Math.round(row.getPaddingTop()*.92f),
+                            row.getPaddingEnd(),Math.round(row.getPaddingBottom()*.92f));
+                    if(position==whitelistIndex){
+                        TextView text=row.findViewById(android.R.id.text1);
+                        if(text!=null){
+                            text.setTextColor(0xFF9E9E9E);
+                            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,12.5f);
+                            text.setPaintFlags(text.getPaintFlags()|android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+                        }
+                    }
                 }
-            });
-        });
-        return dialog;
+                return row;
+            }
+        };
+        return builder.setAdapter(adapter,listener).create();
     }
 
     private void showEditDialog(TextBlock block) {
@@ -9546,6 +9593,8 @@ public class MainActivity extends AppCompatActivity {
         }
         resolveJumpHintForFreshResult(currentErrors);
         Map<TextBlock, Integer> relativeOffsets = new java.util.IdentityHashMap<>(); Map<TextBlock, TargetSpan> editorTargets = new java.util.IdentityHashMap<>();
+        Map<TextBlock,CorrectionNavSpan> mainIdentity = new IdentityHashMap<>();
+        Map<TargetSpan,CorrectionNavSpan> editorIdentity = new IdentityHashMap<>();
         java.util.Map<TargetSpan,Integer> deletionAnchors = new java.util.IdentityHashMap<>();
         SpannableStringBuilder fullMain = new SpannableStringBuilder(), fullEditor = new SpannableStringBuilder();
         boolean multiDocument = false; outer: for (List<TextBlock> sentence : allSentencesBlocks) for (TextBlock block : sentence) if (block.current.contains("---------------------------------")) { multiDocument = true; break outer; }
@@ -9558,15 +9607,16 @@ public class MainActivity extends AppCompatActivity {
                 if (pendingMarker && documentIndex == 1) { appendDocumentMarker(fullMain, documentIndex); appendDocumentMarker(fullEditor, documentIndex); documentIndex++; pendingMarker = false; }
                 boolean error = isActiveCorrection(block); int order=navOrder++;
                 int mainStart = fullMain.length(); fullMain.append(block.current); int[] mainRange = normalizedRange(mainStart, fullMain.length());
-                if (error) { relativeOffsets.put(block, mainStart); mainNav.put(new CorrectionNavSpan(order,block.current,block),mainStart); }
+                if (error) { relativeOffsets.put(block, mainStart); CorrectionNavSpan nav=new CorrectionNavSpan(order,block.current,block); mainNav.put(nav,mainStart); mainIdentity.put(block,nav); }
                 if (block.isMutable) fullMain.setSpan(createEditSpan(block), mainRange[0], mainRange[1], mainRange[2]);
 
                 int editorStart = fullEditor.length(); fullEditor.append(block.current); int[] editorRange = normalizedRange(editorStart, fullEditor.length());
-                if(error) editorNav.put(new CorrectionNavSpan(order,block.current,null),editorStart);
+                CorrectionNavSpan editorNavTarget=error?new CorrectionNavSpan(order,block.current,null):null;
+                if(error) editorNav.put(editorNavTarget,editorStart);
                 if (block.isMutable) {
                     editorReview.put(new ReviewAnchor(block),editorStart);
                     if (error) {
-                        TargetSpan target = new TargetSpan(block.current); editorTargets.put(block, target);
+                        TargetSpan target = new TargetSpan(block.current); editorTargets.put(block, target); editorIdentity.put(target,editorNavTarget);
                         // A deletion has no visible text. Track its actual empty position rather than a borrowed character.
                         // Set after the body is assembled so later appends cannot expand the empty anchor.
                         if (block.current.isEmpty()) deletionAnchors.put(target,editorStart);
@@ -9593,7 +9643,13 @@ public class MainActivity extends AppCompatActivity {
                     int markerStart = main.length(); appendReviewNumbers(main, errors);
                     JumpSpan jump = new JumpSpan() {
                         @Override public int getTargetOffset(Spanned text) { for (TextBlock block : group) { Integer offset = relativeOffsets.get(block); if (offset != null && isActiveCorrection(block)) return baseOffset[0] + offset; } return -1; }
-                        @Override public void onClick(View view) { navigateCorrectionOffset((TextView) view, getTargetOffset((Spanned) ((TextView) view).getText())); }
+                        @Override public void onClick(View view) {
+                            TextView tv=(TextView)view;
+                            if(!(tv.getText() instanceof Spanned))return;
+                            Spanned text=(Spanned)tv.getText();
+                            for(TextBlock block:group){CorrectionNavSpan nav=mainIdentity.get(block);
+                                if(nav!=null&&isActiveCorrection(block)&&validNavSpan(text,nav)){navigateCorrectionTarget(tv,nav);return;}}
+                        }
                         @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     main.setSpan(jump, markerStart, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -9610,7 +9666,13 @@ public class MainActivity extends AppCompatActivity {
                             for (TargetSpan target : link.targetSpans) { int start = text.getSpanStart(target), end=text.getSpanEnd(target); if(start>=0&&end>=start&&end<=text.length()&&text.subSequence(start,end).toString().equals(target.expected))return start; }
                             return -1;
                         }
-                        @Override public void onClick(View view) { TextView textView = (TextView) view; int target = getTargetOffset((Spanned) textView.getText()); if (target >= 0) navigateCorrectionOffset(textView, target); }
+                        @Override public void onClick(View view) {
+                            TextView tv=(TextView)view;
+                            if(!(tv.getText() instanceof Spanned))return;
+                            Spanned text=(Spanned)tv.getText();
+                            for(TargetSpan target:link.targetSpans){CorrectionNavSpan nav=editorIdentity.get(target);
+                                if(nav!=null&&validNavSpan(text,nav)){navigateCorrectionTarget(tv,nav);return;}}
+                        }
                         @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     editor.setSpan(editorJump, editorMarkerStart, editorMarkerEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -10529,9 +10591,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
                         <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="16.8dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
                             <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="0dp" android:paddingBottom="16.8dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
                         </LinearLayout>
                     </FrameLayout>
                 </LinearLayout>
@@ -10579,9 +10641,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
             <LinearLayout android:id="@+id/editorCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="16.8dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
                 <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="0dp" android:paddingBottom="16.8dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
             </LinearLayout>
         </FrameLayout>
     </FrameLayout>
