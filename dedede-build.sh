@@ -4307,7 +4307,8 @@ public class MainActivity extends AppCompatActivity {
             addRule("(截至到)()((?:目前|现在|今天|昨天|昨日|今日|本月末|上月底|本月底|发稿时|截稿时|记者发稿时))(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{"截至", null, "重复啰嗦"}});
             addRule("(最迟)([ 　]*(?:应|需|须|必须|请)?(?:在|于)?(?:今天|明天|后天|本周|下周|本月|下月|月底|周[一二三四五六日天]|[0-9]{1,2}月[0-9]{1,2}日)[ 　]*)(最晚)(?=提交|完成|到达|送达|交付|回复|发货|寄出|办理|到账)", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(每人)([ 　]*(?:可|可以|限|最多可?|均可|都可|只能|仅可)?(?:领取|领|购买|购|申请|兑换|获赠)[ 　]*[0-9一二三四五六七八九十两]+(?:份|张|个|次|件|套|本|瓶|盒|袋|元))([ 　]*/人)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "", "重复啰嗦"}});
-            addRule("(在)([ 　]*(?:收到|接到|提交|确认|完成|签署|签订)(?:货物|商品|快递|包裹|通知|申请|订单|合同|付款|款项|支付|审核)(?:之后|之日)?[ 　]*[0-9一二三四五六七八九十两]+[ 　]*(?:个工作日|天|小时|分钟))([ 　]*之内内)(?=退|发|完|办|提|回|到|送|联|[，。])", new String[][]{{null, "之内", ""}});
+            addRule("(请以)([^，,。；;！？!?：:、\\n\\r]{1,20}?(?:通知|公告|结果|信息|时间|说明|显示|页面|实物|答复))([ 　]*为准为准)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "为准", "重复啰嗦"}});
+            addRule("(在)([ 　]*(?:收到|接到|提交|确认|完成|签署|签订)(?:货物|商品|快递|包裹|通知|申请|订单|合同|付款|款项|支付|审核)(?:之后|之日)?[ 　]*[0-9一二三四五六七八九十两]+[ 　]*(?:个工作日|天|小时|分钟))([ 　]*之内内)(?=退|发|完|办|提|回|到|送|联|[，。])", new String[][]{{null, "之内", "重复啰嗦"}});
             addRule("(以)([ 　]*(?:实际|最终|最新|当天|当日|现场|官方|系统|页面|订单|结算|支付|到账|合同|发票|录取|审核|公示|公布|短信|书面){1,3}(?:的|显示的|显示|公布的|收到的|通知的)?(?:价格|金额|结果|日期|时间|通知|公告|信息|数据|内容|显示))([ 　]*为准为依据)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "为准", "句式杂糅"}});
             addRule("(由于受到)([^，,。；;！？!?：:\\n\\r]{1,18}?)(的影响下|影响下)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{"在", "的影响下", "句式杂糅"}});
             addRule("(是由)([^，,。；;！？!?：:\\n\\r]{1,18}?(?:组成|构成))(而成的)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "的", "句式杂糅"}});
@@ -4318,6 +4319,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(输入|填写|核对|修改|重置|确认)([ 　]*(?:您|你|本人|自己)?的?(?:手机|短信|邮件|图形|动态|登录|支付|交易)?)(验证吗)(?=后再|后即|后请|后点|以完成|并点击|并提交|进行验证)", new String[][]{{null, "验证码", ""}});
             addRule("(开据|开俱)([ 　]*(?:一张|这张|两张|一份|相应的|增值税|电子|纸质|普通|专用){1,3})(发票)", new String[][]{{"开具", null, ""}});
             addRule("(?<=[一二三四五六七八九十两几这那每0-9])(幅)([ 　]*(?:新配的|新买的|刚配的|黑框|金丝|近视|老花|隐形|防蓝光|太阳|无框|深色|黑色|偏光){1,2})(眼镜|墨镜)(?!的?(?:图|画|照片|海报|插图|设计|广告|宣传|草稿|素描|特写|肖像|展示))", new String[][]{{"副", null, ""}});
+            addRule("(交纳|缴纳|支付|收取|退还|退回|退了|交了|付了)([ 　]*(?:房屋|租房|租车|住宿|酒店|住房|[0-9一二三四五六七八九十百千万两]+元(?:的)?)?)(压金)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "押金", ""}});
             addRule("(申请|办理|安排|提供|支持|享受)([ 　]*(?:七天|7天|免费|无理由|上门|商品|订单|售后){1,3})(退换贷|退换获)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "退换货", ""}});
             addRule("(切换|更换|绑定|找回|注册|注销|登录)([ 　]*(?:您|你|本人|自己|个人|原来|之前|新注册|常用)的)(账好|帐好)(?=$|[，,。．；;！？!?：:、…“”‘’）)\\n\\r]|[.](?![A-Za-z0-9]))", new String[][]{{null, "账号", ""}});
             addRule("(签定)([ 　]*(?:了|过)?(?:一份|这份|该份|两份|新的|正式的|书面的|为期[一二三四五六七八九十两0-9]+年的)?(?:劳动|租赁|购房|买卖|服务|采购|租房|借款|装修|施工|合作|保密))(合同|协议)", new String[][]{{"签订", null, ""}});
@@ -5758,6 +5760,8 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputText, editTemp, editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4, expandedEditText, expandedInputEditText;
     private TextView outputText, tvWordCount, tvInputEditorWordCount, tvResultStaleWarning;
     private ScrollView scrollView, editorScrollView;
+    private ReturnToTopControl outputReturnTop, editorReturnTop, activeReturnTopGesture;
+    private long editorNavigationGeneration;
     private ProgressBar progressBar;
     private Button btnCheck, btnCopy, btnSaveTxt, btnPaste, btnClear, btnImport;
     private RadioButton rbFast, rbPro;
@@ -6458,6 +6462,8 @@ public class MainActivity extends AppCompatActivity {
     private void applyEdition(android.widget.ImageButton edition, boolean lan) {
         int accent = lan ? 0xFFDE4E8C : 0xFF3B96DD;
         edition.setColorFilter(accent);
+        if (outputReturnTop != null) outputReturnTop.setAccent(accent);
+        if (editorReturnTop != null) editorReturnTop.setAccent(accent);
         edition.setContentDescription(lan ? "切换到普通版" : "切换到特供版");
         ((Button)findViewById(R.id.btnFont)).setTextColor(lan ? accent : 0xFF2196F3);
         Button floating = findViewById(R.id.btnFloat);
@@ -6499,6 +6505,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void resetLivePreview() {
+        if (outputReturnTop != null) outputReturnTop.reset();
         clearLivePreDraw(); clearLiveFlash();
         liveScrollMode = LIVE_SCROLL_DEFAULT; liveBodyStart = liveErrorsStart = liveErrorsEnd = -1;
         isTouchingScrollView = liveGestureMoved = liveDownward = false;
@@ -6604,9 +6611,149 @@ public class MainActivity extends AppCompatActivity {
         AppExecutors.MAIN.postDelayed(refresh, 500L); AppExecutors.MAIN.postDelayed(refresh, 800L); AppExecutors.MAIN.postDelayed(refresh, 1300L);
     }
 
+    // Shared scroll-to-top affordance; observe gestures without consuming them or
+    // replacing the existing scrollbar / live-preview scroll callbacks.
+    private final class ReturnToTopControl {
+        private final ScrollView scroll;
+        private final android.widget.ImageButton button;
+        private final boolean editor;
+        private final android.graphics.Rect bounds = new android.graphics.Rect();
+        private final int[] location = new int[2];
+        private android.view.VelocityTracker velocity;
+        private float downX, downY;
+        private boolean moved, shownForGesture;
+        private long fastUntil;
+        private static final long DISPLAY_MS = 3000L, FADE_MS = 500L;
+        private final Runnable fadeLater = this::fade;
+        private final Runnable hideLater = this::hide;
+
+        ReturnToTopControl(ScrollView scroll, int buttonId, boolean editor) {
+            this.scroll = scroll; this.editor = editor;
+            button = findViewById(buttonId);
+            boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+            circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            circle.setColor(night ? 0xFF30343B : 0xFFFDFEFF);
+            circle.setStroke(dpPx(1f), night ? 0xFF50545C : 0xFFE3E8EE);
+            button.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(night ? 0x33FFFFFF : 0x22000000), circle, null));
+            setAccent(sp.getBoolean("lanEdition", false) ? 0xFFDE4E8C : 0xFF3B96DD);
+            button.setOnClickListener(v -> {
+                hide(); endGesture(false);
+                if (editor) {
+                    // Cancel pending cursor/jump scroll repairs, not the user's selection or text.
+                    editorNavigationGeneration++;
+                } else if (isCheckingMain) {
+                    clearLivePreDraw(); liveScrollMode = LIVE_SCROLL_READING;
+                    liveGestureMoved = liveDownward = false;
+                }
+                // The native scroll animation replaces any in-flight fling. A second
+                // immediate request during live correction cancels the animation and
+                // positions the next reading anchor at the top before the next update.
+                scroll.smoothScrollTo(0, 0);
+                if (!editor && isCheckingMain && scroll.getScrollY() != 0) scroll.smoothScrollTo(0, 0);
+            });
+        }
+
+        void setAccent(int color) { button.setColorFilter(color); }
+
+        private boolean contains(View view, MotionEvent event) {
+            if (!view.isShown()) return false;
+            view.getLocationOnScreen(location);
+            bounds.set(location[0], location[1], location[0] + view.getWidth(), location[1] + view.getHeight());
+            return bounds.contains((int) event.getRawX(), (int) event.getRawY());
+        }
+
+        boolean beginGesture(MotionEvent event) {
+            endGesture(false);
+            if (!contains(scroll, event) || contains(button, event)) return false;
+            velocity = android.view.VelocityTracker.obtain(); velocity.addMovement(event);
+            downX = event.getRawX(); downY = event.getRawY(); moved = false;
+            shownForGesture = false;
+            return true;
+        }
+
+        void moveGesture(MotionEvent event) {
+            if (velocity == null) return;
+            velocity.addMovement(event);
+            float dx = Math.abs(event.getRawX() - downX), dy = Math.abs(event.getRawY() - downY);
+            if (!moved) moved = dy > android.view.ViewConfiguration.get(MainActivity.this).getScaledTouchSlop() && dy > dx;
+            if (!moved) return;
+            velocity.computeCurrentVelocity(1000);
+            // A fast vertical finger movement must be accompanied by real content scrolling.
+            if (Math.abs(velocity.getYVelocity()) >= dpPx(500f)) fastUntil = android.os.SystemClock.uptimeMillis() + 220L;
+            else fastUntil = 0L;
+        }
+
+        void endGesture(boolean allowFling) {
+            if (velocity != null) { velocity.recycle(); velocity = null; }
+            if (allowFling && moved && fastUntil > android.os.SystemClock.uptimeMillis())
+                fastUntil = android.os.SystemClock.uptimeMillis() + 450L;
+            else fastUntil = 0L;
+            moved = false;
+        }
+
+        void onScrolled(int y, int oldY) {
+            if (y <= dpPx(8f) || !scroll.canScrollVertically(-1)) { hide(); return; }
+            if (y == oldY || !scroll.isShown()) return;
+            if (!editor && (expandedEditorOverlay.isShown() || inputEditorOverlay.isShown()
+                    || (liveProgrammaticScroll && activeReturnTopGesture != this))) return;
+            if (android.os.SystemClock.uptimeMillis() < fastUntil && y >= dpPx(96f) && !shownForGesture) {
+                shownForGesture = true;
+                if (!buttonVisible()) show();
+            }
+        }
+
+        private boolean buttonVisible() { return button.getVisibility() == View.VISIBLE; }
+
+        private void fade() {
+            if (buttonVisible()) button.animate().alpha(0f).setDuration(FADE_MS)
+                    .setInterpolator(new android.view.animation.LinearInterpolator()).start();
+        }
+
+        private void show() {
+            button.removeCallbacks(fadeLater);
+            button.removeCallbacks(hideLater);
+            button.animate().cancel();
+            button.setAlpha(1f);
+            button.setVisibility(View.VISIBLE);
+            button.postDelayed(fadeLater, DISPLAY_MS - FADE_MS);
+            button.postDelayed(hideLater, DISPLAY_MS);
+        }
+
+        void hide() {
+            button.removeCallbacks(fadeLater);
+            button.removeCallbacks(hideLater);
+            button.animate().cancel();
+            button.setVisibility(View.GONE);
+            button.setAlpha(1f);
+        }
+        void reset() { endGesture(false); shownForGesture = false; hide(); }
+    }
+
+    private void observeReturnTopGesture(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (outputReturnTop != null) outputReturnTop.endGesture(false);
+            if (editorReturnTop != null) editorReturnTop.endGesture(false);
+            activeReturnTopGesture = null;
+            if (outputReturnTop == null || editorReturnTop == null || drawerLayout.isDrawerVisible(GravityCompat.END)
+                    || inputEditorOverlay.isShown()) return;
+            ReturnToTopControl candidate = expandedEditorOverlay.isShown() ? editorReturnTop : outputReturnTop;
+            if (candidate.beginGesture(event)) activeReturnTopGesture = candidate;
+        } else if (activeReturnTopGesture != null) {
+            if (action == MotionEvent.ACTION_MOVE) activeReturnTopGesture.moveGesture(event);
+            else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
+                activeReturnTopGesture.endGesture(false); activeReturnTopGesture = null;
+            }
+        }
+    }
+
     // Activity dispatch sees the entire gesture even when TextView consumes DOWN or ScrollView intercepts MOVE.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        observeReturnTopGesture(event);
         if (isCheckingMain && scrollView != null && outputText != null) {
             if (action == MotionEvent.ACTION_DOWN) {
                 liveGestureMoved = false; liveDownward = false;
@@ -6621,6 +6768,7 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean handled = super.dispatchTouchEvent(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (activeReturnTopGesture != null) { activeReturnTopGesture.endGesture(action == MotionEvent.ACTION_UP); activeReturnTopGesture = null; }
             if (isCheckingMain && isTouchingScrollView && liveGestureMoved && scrollView.getScrollY() > liveTouchDownScroll && liveAtBottom()) liveScrollMode = LIVE_SCROLL_FOLLOW_BOTTOM;
             isTouchingScrollView = false;
         }
@@ -6629,6 +6777,9 @@ public class MainActivity extends AppCompatActivity {
 
     @SuppressLint("ClickableViewAccessibility")
     private void setupScrollControls() {
+        outputReturnTop = new ReturnToTopControl(scrollView, R.id.btnOutputReturnTop, false);
+        editorReturnTop = new ReturnToTopControl(editorScrollView, R.id.btnEditorReturnTop, true);
+        editorScrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> editorReturnTop.onScrolled(y, oldY));
         View touchArea = findViewById(R.id.scrollTouchArea);
         touchArea.setOnTouchListener((v, event) -> {
             int max = liveMaxScroll();
@@ -6644,6 +6795,7 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
         scrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            outputReturnTop.onScrolled(y, oldY);
             if (!isCheckingMain || liveProgrammaticScroll || livePreDraw != null || y == oldY) return;
             if (isTouchingScrollView && liveGestureMoved) { liveDownward = y > oldY; liveScrollMode = LIVE_SCROLL_READING; }
             else if (liveGestureMoved && liveDownward && y > oldY && liveAtBottom()) liveScrollMode = LIVE_SCROLL_FOLLOW_BOTTOM;
@@ -7167,8 +7319,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void stabilizeEditorScrollAfterTap(int expectedScrollY, boolean extendedProtection) {
         if (editorScrollView == null) return;
+        final long navigation = editorNavigationGeneration;
         Runnable restoreIfJumped = () -> {
-            if (!isEditorOpen || editorScrollView == null) return;
+            if (navigation != editorNavigationGeneration || !isEditorOpen || editorScrollView == null) return;
             View child = editorScrollView.getChildAt(0);
             int maxScrollY = child == null ? 0 : Math.max(0, child.getHeight() - editorScrollView.getHeight());
             int targetScrollY = Math.max(0, Math.min(expectedScrollY, maxScrollY));
@@ -7195,9 +7348,10 @@ public class MainActivity extends AppCompatActivity {
         // 序号只负责导航，不移动 EditText 光标；否则系统会再次执行 bringPointIntoView，
         // 把外层 ScrollView 拉回序号所在的顶部区域，并让序号呈现被选中的状态。
         jumpAndFlash(textView, target, editorScrollView);
+        final long navigation = editorNavigationGeneration;
         Runnable keepTargetVisible = () -> {
             Layout layout = textView.getLayout();
-            if (layout == null || editorScrollView == null) return;
+            if (navigation != editorNavigationGeneration || layout == null || editorScrollView == null) return;
             int safeTarget = Math.max(0, Math.min(target, textView.length()));
             int line = layout.getLineForOffset(safeTarget);
             int y = layout.getLineTop(line);
@@ -7244,6 +7398,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openEditor() {
+        editorNavigationGeneration++;
+        if (outputReturnTop != null) outputReturnTop.reset();
+        if (editorReturnTop != null) editorReturnTop.reset();
         originalIsManuallyEdited = isManuallyEditedOut; if (isManuallyEditedOut) { lastEditorSpannable = new SpannableStringBuilder(outputText.getText()); normalizePortableJumpSpans(lastEditorSpannable); } if (lastEditorSpannable == null) return;
         originalEditorText = lastEditorSpannable.toString(); isEditorSelfModifying = true; expandedEditText.setText(lastEditorSpannable);
         if (isManuallyEditedOut) rebindPortableJumpsForEditor(expandedEditText.getText());
@@ -7264,6 +7421,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void closeEditor() {
+        editorNavigationGeneration++;
+        if (editorReturnTop != null) editorReturnTop.reset();
         firstEditorCursorTapPending = false;
         expandedEditorOverlay.animate().alpha(0).translationY(150).setDuration(250).withEndAction(() -> { expandedEditorOverlay.setVisibility(View.GONE); drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED); isEditorOpen = false; }).start();
     }
@@ -7335,6 +7494,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void openInputEditor() {
         if (inputEditorOverlay == null || expandedInputEditText == null) return;
+        if (outputReturnTop != null) outputReturnTop.reset();
         inputSyncHandler.removeCallbacksAndMessages(null);
         originalInputEditorText = inputText.getText().toString();
         int selection = Math.max(0, Math.min(inputText.getSelectionStart(), originalInputEditorText.length()));
@@ -7553,7 +7713,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原此类全部修改（n处）”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 便签模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过30万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原此类全部修改（n处）”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 纠错过程中修改原文会中断检查。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 编辑模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -7922,6 +8082,8 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onPause() { flushInputSync(); saveSettings(currentIsFast); super.onPause(); }
 
     @Override protected void onDestroy() {
+        if (editorReturnTop != null) editorReturnTop.reset();
+        activeReturnTopGesture = null;
         resetLivePreview();
         inputSyncHandler.removeCallbacksAndMessages(null);
         isCheckingMain = false; inferenceGeneration++; importGeneration++; importing = false;
@@ -9227,6 +9389,13 @@ cat > "app/src/main/res/drawable/bg_check_lan.xml" <<'DEDEDE_SOURCE_EOF'
 </ripple>
 DEDEDE_SOURCE_EOF
 
+mkdir -p "app/src/main/res/drawable"
+cat > "app/src/main/res/drawable/ic_return_top.xml" <<'DEDEDE_SOURCE_EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF3B96DD" android:pathData="M12,3 L3.8,11.2 L5.5,12.9 L10.8,7.6 L10.8,21 L13.2,21 L13.2,7.6 L18.5,12.9 L20.2,11.2 Z"/>
+</vector>
+DEDEDE_SOURCE_EOF
+
 cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -9309,6 +9478,7 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                             <TextView android:id="@+id/outputText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="15.5sp" android:background="@color/card_bg" android:padding="12dp" android:paddingEnd="30dp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
+                        <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="28dp" android:elevation="4dp" android:padding="12dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:visibility="gone" android:focusable="true" android:contentDescription="回到顶端"/>
                     </FrameLayout>
                 </LinearLayout>
 
@@ -9354,6 +9524,7 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                 </ScrollView>
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
+            <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="28dp" android:elevation="4dp" android:padding="12dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:visibility="gone" android:focusable="true" android:contentDescription="回到顶端"/>
         </FrameLayout>
     </FrameLayout>
 
