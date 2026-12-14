@@ -7202,6 +7202,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 updateLiveFlash();
+                if(outputReturnTop!=null&&outputReturnTop.buttonVisible())outputReturnTop.refreshButtons.run();
                 if (finished) liveScrollMode = LIVE_SCROLL_DEFAULT;
                 return true;
             }
@@ -7279,17 +7280,18 @@ public class MainActivity extends AppCompatActivity {
         private long flashGeneration;
         private BackgroundColorSpan navFlash;
         private Spannable navFlashText;
-        private boolean explicitShow;
         private final android.graphics.Rect bounds = new android.graphics.Rect();
         private final int[] location = new int[2];
         private android.view.VelocityTracker velocity;
         private float downX, downY;
+        private int downScrollY;
         private boolean moved, shownForGesture, revisionDialogOpen;
         private long fastUntil;
-        private static final long DISPLAY_MS = 3000L, FADE_MS = 800L;
+        private static final long DISPLAY_MS = 3300L, FADE_MS = 700L;
+        private static final float FAST_VELOCITY_DP = 1000f, MIN_GESTURE_DP = 56f, MIN_SCROLL_DP = 64f;
         private final Runnable fadeLater = this::fade;
         private final Runnable hideLater = this::hide;
-        private final Runnable refreshButtons = () -> {if(buttonVisible())updateButtons();};
+        private final Runnable refreshButtons = () -> {if(buttonVisible()){if(pastCorrectionList())updateButtons();else hide();}};
 
         ReturnToTopControl(ScrollView scroll, int buttonId, boolean editor) {
             this.scroll = scroll; this.editor = editor;
@@ -7298,6 +7300,10 @@ public class MainActivity extends AppCompatActivity {
             previous = findViewById(editor ? R.id.btnEditorPreviousError : R.id.btnOutputPreviousError);
             next = findViewById(editor ? R.id.btnEditorNextError : R.id.btnOutputNextError);
             previous.setOnClickListener(v -> step(-1)); next.setOnClickListener(v -> step(1));
+            scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+                if(b-t!=ob-ot)positionGroup();
+                if(buttonVisible()&&!pastCorrectionList())hide();
+            });
             boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
@@ -7338,7 +7344,7 @@ public class MainActivity extends AppCompatActivity {
             if (!contains(scroll, event) || contains(button, event) || contains(previous,event) || contains(next,event)) return false;
             clearNavFlash(); if(editor)editorNavigationGeneration++;
             velocity = android.view.VelocityTracker.obtain(); velocity.addMovement(event);
-            downX = event.getRawX(); downY = event.getRawY(); moved = false;
+            downX = event.getRawX(); downY = event.getRawY(); downScrollY=scroll.getScrollY(); moved = false;
             shownForGesture = false;
             return true;
         }
@@ -7352,7 +7358,9 @@ public class MainActivity extends AppCompatActivity {
             anchorOrder=-1;
             velocity.computeCurrentVelocity(1000);
             // A fast vertical finger movement must be accompanied by real content scrolling.
-            if (Math.abs(velocity.getYVelocity()) >= dpPx(500f)) fastUntil = android.os.SystemClock.uptimeMillis() + 220L;
+            if (dy >= dpPx(MIN_GESTURE_DP) && dy > dx * 1.25f
+                    && Math.abs(velocity.getYVelocity()) >= dpPx(FAST_VELOCITY_DP))
+                fastUntil = android.os.SystemClock.uptimeMillis() + 220L;
             else fastUntil = 0L;
         }
 
@@ -7365,18 +7373,58 @@ public class MainActivity extends AppCompatActivity {
         }
 
         void onScrolled(int y, int oldY) {
-            if (y <= dpPx(8f) || !scroll.canScrollVertically(-1)) { if(!explicitShow) hide(); else if(buttonVisible()&&anchorOrder<0)updateButtons(); return; }
+            if (!pastCorrectionList()) { if(buttonVisible())hide(); return; }
             if (y == oldY || !scroll.isShown() || revisionDialogOpen) return;
             if(buttonVisible()&&anchorOrder<0){group.removeCallbacks(refreshButtons);group.postDelayed(refreshButtons,80);}
             if (!editor && (expandedEditorOverlay.isShown() || inputEditorOverlay.isShown()
                     || (liveProgrammaticScroll && activeReturnTopGesture != this))) return;
-            if (android.os.SystemClock.uptimeMillis() < fastUntil && y >= dpPx(96f) && !shownForGesture) {
+            if (android.os.SystemClock.uptimeMillis() < fastUntil
+                    && Math.abs(y-downScrollY)>=dpPx(MIN_SCROLL_DP) && !shownForGesture) {
                 shownForGesture = true;
                 if (!buttonVisible()) show(false);
             }
         }
 
         private TextView textView() { return editor?expandedEditText:outputText; }
+        // The leading ignored span covers the entire result summary, not just one row.
+        // Live previews use their own current body boundary instead of a stale final offset.
+        private boolean pastCorrectionList() {
+            if(!scroll.isShown() || scroll.getScrollY()<dpPx(96f) || !scroll.canScrollVertically(-1))return false;
+            TextView tv=textView(); CharSequence text=tv.getText(); Layout layout=tv.getLayout();
+            if(layout==null || text.length()==0 || layout.getText().length()!=text.length())return false;
+            int body=0;
+            if(!editor && isCheckingMain){
+                if(liveBodyStart<0 || liveBodyStart>text.length())return false;
+                body=liveBodyStart;
+            } else if(text instanceof Spanned){
+                Spanned spanned=(Spanned)text;
+                for(IgnoredInCopySpan span:spanned.getSpans(0,0,IgnoredInCopySpan.class))
+                    if(spanned.getSpanStart(span)==0)body=Math.max(body,spanned.getSpanEnd(span));
+            }
+            // Older paused/plain-text results may have lost the summary span.
+            if(body==0 && (!editor && mainInterrupted || !editor && isManuallyEditedOut || editor && isManuallyEditedOut)){
+                String header="【全文预览】：\n";
+                int at=android.text.TextUtils.indexOf(text,header);
+                if(at>=0)body=at+header.length();
+                else for(String h:new String[]{"【修正后的全文】\n","【已检查部分】\n","【原文】\n"}){
+                    at=android.text.TextUtils.indexOf(text,h); if(at>=0){body=at+h.length();break;}
+                }
+            }
+            if(body<=0)return true;
+            if(body>=text.length())return false;
+            int boundary=tv.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(body));
+            return scroll.getScrollY()>=boundary;
+        }
+        private void positionGroup(){
+            if(!(group.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams))return;
+            android.widget.FrameLayout.LayoutParams lp=(android.widget.FrameLayout.LayoutParams)group.getLayoutParams();
+            // Bottom-aligned group: compensate for its new height and move its centre down
+            // by 5% of the visible scroll viewport, clamped so the lower arrow never clips.
+            boolean arrows=previous.getVisibility()==View.VISIBLE;
+            int oldHeight=dpPx(arrows?144f:72f), newHeight=dpPx(arrows?133f:57f);
+            int bottom=Math.max(0,dpPx(12f)+(oldHeight-newHeight)/2-Math.round(scroll.getHeight()*.05f));
+            if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
+        }
         private ArrayList<CorrectionNavSpan> targets() {
             CharSequence text=textView().getText();
             if(isCheckingMain || !(text instanceof Spanned)) return new ArrayList<>();
@@ -7403,6 +7451,7 @@ public class MainActivity extends AppCompatActivity {
             previous.setVisibility(list.isEmpty()?View.GONE:View.VISIBLE);
             next.setVisibility(list.isEmpty()?View.GONE:View.VISIBLE);
             group.setPadding(0,0,0,list.isEmpty()?dpPx(8f):0);
+            positionGroup();
             boolean up=!list.isEmpty()&&find(list,-1)!=null, down=!list.isEmpty()&&find(list,1)!=null;
             previous.setEnabled(up); previous.setAlpha(up?1f:.32f);
             next.setEnabled(down); next.setAlpha(down?1f:.32f);
@@ -7430,8 +7479,7 @@ public class MainActivity extends AppCompatActivity {
                 if(match!=null){jump(match);return;}
             }
             anchorOrder=-1;
-            if(editor) jumpEditorToOffset(tv,offset); else jumpAndFlash(tv,offset,scroll);
-            show(true);
+            jumpToOffset(offset,null);
         }
         private void step(int direction) {
             ArrayList<CorrectionNavSpan> list=targets();
@@ -7446,25 +7494,47 @@ public class MainActivity extends AppCompatActivity {
         private void jump(CorrectionNavSpan target) {
             TextView tv=textView(); if(!(tv.getText() instanceof Spannable))return;
             Spannable text=(Spannable)tv.getText(); if(!validNavSpan(text,target))return;
-            anchorOrder=target.order; clearNavFlash();
-            if(editor)editorNavigationGeneration++;
+            anchorOrder=target.order;
+            jumpToOffset(text.getSpanStart(target),target);
+        }
+        private void jumpToOffset(int offset,CorrectionNavSpan target){
+            TextView tv=textView(); CharSequence snapshot=tv.getText();
+            clearNavFlash(); if(editor)editorNavigationGeneration++;
             final long token=flashGeneration;
+            java.util.function.BooleanSupplier valid=()->token==flashGeneration&&!isDestroyed()&&!isFinishing()
+                    &&tv.isShown()&&tv.getText()==snapshot
+                    &&(target==null||snapshot instanceof Spanned&&validNavSpan((Spanned)snapshot,target));
+            java.util.function.IntSupplier currentOffset=()->target==null?offset:((Spanned)snapshot).getSpanStart(target);
             Runnable locate=()->{
-                if(token!=flashGeneration||isDestroyed()||tv.getText()!=text||!validNavSpan(text,target)||!tv.isShown())return;
-                Layout l=tv.getLayout(); if(l==null||l.getText().length()!=text.length())return;
-                int a=text.getSpanStart(target);int y=tv.getTotalPaddingTop()+l.getLineTop(l.getLineForOffset(a));
+                if(!valid.getAsBoolean())return;
+                Layout l=tv.getLayout(); if(l==null||l.getText().length()!=snapshot.length())return;
+                int a=Math.max(0,Math.min(snapshot.length(),currentOffset.getAsInt()));
+                int y=tv.getTotalPaddingTop()+l.getLineTop(l.getLineForOffset(a));
                 scroll.scrollTo(0,Math.max(0,y-scroll.getHeight()/3));
+                // A direct jump still flashes even if the summary is visible; only the
+                // floating navigation group is gated by the summary boundary.
+                show(true);
             };
-            show(true); locate.run(); tv.post(locate);
-            if(editor) {tv.postDelayed(locate,120);tv.postDelayed(locate,260);}
+            locate.run(); tv.post(locate);
+            if(editor){tv.postDelayed(locate,120);tv.postDelayed(locate,260);}
             Runnable add=()->{
-                if(token!=flashGeneration||tv.getText()!=text||!validNavSpan(text,target)||!tv.isShown())return;
-                int a=text.getSpanStart(target),b=text.getSpanEnd(target);
-                if(a==b&&text.length()>0){if(a==text.length())a-=Character.charCount(Character.codePointBefore(text,a));else b+=Character.charCount(Character.codePointAt(text,b));}
-                if(a<b){navFlashText=text;navFlash=new BackgroundColorSpan(0x70FF8A80);text.setSpan(navFlash,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);tv.invalidate();}
+                if(!valid.getAsBoolean()||!(snapshot instanceof Spannable))return;
+                Layout l=tv.getLayout(); if(l==null||l.getText().length()!=snapshot.length()||snapshot.length()==0)return;
+                int at=Math.max(0,Math.min(snapshot.length()-1,currentOffset.getAsInt()));
+                int line=l.getLineForOffset(at), a=l.getLineStart(line), b=l.getLineEnd(line);
+                if(a<b&&b<=snapshot.length()){
+                    navFlashText=(Spannable)snapshot;
+                    if(navFlash!=null)navFlashText.removeSpan(navFlash);
+                    navFlash=new BackgroundColorSpan(0x609E9E9E);
+                    navFlashText.setSpan(navFlash,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);tv.invalidate();
+                }
             };
             Runnable remove=()->{if(token==flashGeneration&&navFlash!=null&&navFlashText!=null){navFlashText.removeSpan(navFlash);navFlash=null;navFlashText=null;tv.invalidate();}};
-            add.run();tv.postDelayed(remove,500);tv.postDelayed(add,800);tv.postDelayed(remove,1300);
+            // Preserve the old 500 ms / 300 ms / 500 ms whole-line grey flash.
+            // In EditText wait until the pending layout/scroll repairs have settled.
+            long delay=editor?300L:80L;
+            tv.postDelayed(add,delay);tv.postDelayed(remove,delay+500L);
+            tv.postDelayed(add,delay+800L);tv.postDelayed(remove,delay+1300L);
         }
         private boolean buttonVisible() { return group.getVisibility() == View.VISIBLE; }
         private void fade() {
@@ -7472,8 +7542,7 @@ public class MainActivity extends AppCompatActivity {
                     .setInterpolator(new android.view.animation.LinearInterpolator()).start();
         }
         private void show(boolean explicit) {
-            if(!scroll.isShown()||revisionDialogOpen)return;
-            explicitShow=explicit;
+            if(!scroll.isShown()||revisionDialogOpen||!pastCorrectionList()){if(buttonVisible())hide();return;}
             group.removeCallbacks(fadeLater); group.removeCallbacks(hideLater);
             group.animate().cancel(); group.setAlpha(1f);
             updateButtons(); group.setVisibility(View.VISIBLE);
@@ -7481,7 +7550,7 @@ public class MainActivity extends AppCompatActivity {
         }
         void hide() {
             group.removeCallbacks(fadeLater);group.removeCallbacks(hideLater);group.removeCallbacks(refreshButtons);group.animate().cancel();
-            group.setVisibility(View.GONE);group.setAlpha(1f);explicitShow=false;
+            group.setVisibility(View.GONE);group.setAlpha(1f);
         }
         void reset() { endGesture(false);shownForGesture=false;anchorOrder=-1;clearNavFlash();hide(); }
     }
@@ -7981,6 +8050,7 @@ public class MainActivity extends AppCompatActivity {
         Button collapse = findViewById(R.id.btnEditorCollapse), indent = findViewById(R.id.btnEditorIndent), save = findViewById(R.id.btnEditorSave), close = findViewById(R.id.btnEditorClose), undo = findViewById(R.id.btnEditorUndo), redo = findViewById(R.id.btnEditorRedo);
         expandedEditText.setOnTouchListener(new View.OnTouchListener() {
             int scrollBeforeTouch;
+            float editorTouchDownX,editorTouchDownY;
             boolean protectInitialCursorTap;
             JumpSpan pressedJumpSpan;
 
@@ -8002,6 +8072,7 @@ public class MainActivity extends AppCompatActivity {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     scrollBeforeTouch = editorScrollView.getScrollY();
+                    editorTouchDownX=event.getRawX();editorTouchDownY=event.getRawY();
                     protectInitialCursorTap = firstEditorCursorTapPending || !widget.hasFocus();
                     pressedJumpSpan = findJumpSpan(widget, event);
                     // 从按下开始就拦截序号，避免 EditText 把光标/选区放到序号上，随后又自动滚回顶部。
@@ -8026,7 +8097,11 @@ public class MainActivity extends AppCompatActivity {
                 int offset = layout.getOffsetForHorizontal(line, x);
                 int lockedEnd = 0; for (IgnoredInCopySpan span : widget.getText().getSpans(0, widget.length(), IgnoredInCopySpan.class)) lockedEnd = Math.max(lockedEnd, widget.getText().getSpanEnd(span));
                 if (offset < lockedEnd) { int end = lockedEnd; widget.post(() -> widget.setSelection(Math.min(end, widget.length()))); }
-                if(editorReturnTop!=null)editorReturnTop.selectAt(offset);
+                int tapSlop=android.view.ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+                if(editorReturnTop!=null&&Math.abs(event.getRawX()-editorTouchDownX)<=tapSlop
+                        &&Math.abs(event.getRawY()-editorTouchDownY)<=tapSlop
+                        &&Math.abs(editorScrollView.getScrollY()-scrollBeforeTouch)<=tapSlop)
+                    editorReturnTop.selectAt(offset);
                 boolean extendedProtection = protectInitialCursorTap;
                 firstEditorCursorTapPending = false;
                 stabilizeEditorScrollAfterTap(scrollBeforeTouch, extendedProtection);
@@ -8053,7 +8128,7 @@ public class MainActivity extends AppCompatActivity {
                 if (isCheckingMain || isEditorSelfModifying) {touched.clear();return;}
                 for(Object span:touched)editable.removeSpan(span);touched.clear();
                 pruneNavSpans(editable);
-                if(editorReturnTop!=null){editorReturnTop.clearNavFlash();if(editorReturnTop.buttonVisible())editorReturnTop.updateButtons();}
+                if(editorReturnTop!=null){editorReturnTop.clearNavFlash();if(editorReturnTop.buttonVisible())editorReturnTop.group.post(editorReturnTop.refreshButtons);}
                 for (ClauseLink link : currentClauseLinks) {
                     boolean anyValid = false;
                     for (TargetSpan target : link.targetSpans) {
@@ -9558,7 +9633,7 @@ public class MainActivity extends AppCompatActivity {
         lastEditorSpannable = editor;
         if(outputReturnTop!=null)outputReturnTop.clearNavFlash();
         outputText.setText(main); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
-        if(outputReturnTop!=null&&outputReturnTop.buttonVisible())outputReturnTop.updateButtons();
+        if(outputReturnTop!=null&&outputReturnTop.buttonVisible())outputReturnTop.group.post(outputReturnTop.refreshButtons);
     }
 
     private void appendDocumentMarker(SpannableStringBuilder builder, int index) {
@@ -10430,12 +10505,12 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                             <TextView android:id="@+id/outputText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="15.5sp" android:background="@color/card_bg" android:padding="12dp" android:paddingEnd="30dp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
-                        <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="5dp" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
-                            <Space android:layout_width="1dp" android:layout_height="8dp"/>
-                            <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="48dp" android:layout_height="48dp" android:elevation="4dp" android:padding="12dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                            <Space android:layout_width="1dp" android:layout_height="8dp"/>
-                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                        <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
+                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+                            <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                            <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
+                            <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
                         </LinearLayout>
                     </FrameLayout>
                 </LinearLayout>
@@ -10482,12 +10557,12 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                 </ScrollView>
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
-            <LinearLayout android:id="@+id/editorCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="5dp" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
-                <Space android:layout_width="1dp" android:layout_height="8dp"/>
-                <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="48dp" android:layout_height="48dp" android:elevation="4dp" android:padding="12dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                <Space android:layout_width="1dp" android:layout_height="8dp"/>
-                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="40dp" android:layout_height="40dp" android:padding="8dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+            <LinearLayout android:id="@+id/editorCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
+                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+                <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
+                <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
             </LinearLayout>
         </FrameLayout>
     </FrameLayout>
