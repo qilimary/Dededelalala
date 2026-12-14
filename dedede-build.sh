@@ -1107,6 +1107,10 @@ final class TermMatcher {
         return collect(s,custom,exact,literal,cancelled,null);
     }
     List<Hit> collect(String s,boolean[] custom,boolean[] exact,boolean[] literal,BooleanSupplier cancelled,BitSet personProtection){
+        return collect(s,custom,exact,literal,cancelled,personProtection,exact);
+    }
+    // Name protection is for generic corrections, not for comparing independently observed entities.
+    List<Hit> collect(String s,boolean[] custom,boolean[] exact,boolean[] literal,BooleanSupplier cancelled,BitSet personProtection,boolean[] entityExact){
         if(s.length()<3)return Collections.emptyList();
         Scan doc=new Scan();
         for(int i=0;i<s.length();i++){
@@ -1115,7 +1119,7 @@ final class TermMatcher {
             char first=s.charAt(i);
             Marker[] choices=MARKERS[first];
             if(choices!=null)for(Marker marker:choices)if(s.startsWith(marker.text,i)){
-                inspectMarker(doc,s,i,marker,custom,exact,literal);break;
+                inspectMarker(doc,s,i,marker,custom,entityExact,literal);break;
             }
         }
         doc.hits.removeIf(h->(doc.occupied.get(h.change)&&(!h.reason.equals(EXTRA)||h.change==h.end-1||doc.occupied.get(h.change+1)))||!hasTermEvidence(s,h,doc));
@@ -1678,6 +1682,7 @@ public final class CorrectionCore {
         if(text.indexOf('→')>=0||text.contains("->"))TermMatcher.get().markArrowExamples(text,exactAll);
         final boolean[] customAll = dictionary.protectedPositions(text);
         final boolean[] literals = Proofreader.literalPositions(text,false);
+        final boolean[] baseExact = exactAll.clone();
         final java.util.BitSet quotePeople = new java.util.BitSet();
         TermMatcher.get().protectOriginalPeople(text,customAll,exactAll,literals,quotePeople,()->listener!=null&&listener.isCancelled());
         if (listener != null && listener.isCancelled()) return null;
@@ -1812,6 +1817,7 @@ public final class CorrectionCore {
         boolean[] projectedCustom = unchanged ? customAll : dictionary.protectedPositions(projected);
         boolean[] projectedExact = unchanged ? exactAll : proofreader.exactPositions(projected, () -> listener != null && listener.isCancelled());
         if (projectedExact == null) return null;
+        boolean[] projectedEntityExact = unchanged ? baseExact : projectedExact.clone();
         boolean[] projectedLiteral = unchanged ? literals : Proofreader.literalPositions(projected,false);
         int pos=0;
         for(int k=0;k<stage.size();k++){
@@ -1819,7 +1825,7 @@ public final class CorrectionCore {
             int orig=stageStarts[k];
             for(MainActivity.TextBlock block:stage.get(k)){
                 int end=pos+block.current.length();
-                if(block.type==0&&!block.isMutable){if(!unchanged)for(int j=pos;j<end;j++){int oi=orig+j-pos;projectedCustom[j]|=customAll[oi];projectedExact[j]|=exactAll[oi];projectedLiteral[j]|=literals[oi];}}
+                if(block.type==0&&!block.isMutable){if(!unchanged)for(int j=pos;j<end;j++){int oi=orig+j-pos;projectedCustom[j]|=customAll[oi];projectedExact[j]|=exactAll[oi];projectedEntityExact[j]|=baseExact[oi];projectedLiteral[j]|=literals[oi];}}
                 else if(block.type==4 && pos<end){
                     // Copy on write: the original mask is still needed by the first stage.
                     if(projectedCustom==customAll)projectedCustom=customAll.clone();
@@ -1829,7 +1835,7 @@ public final class CorrectionCore {
             }
         }
         java.util.BitSet projectedPeople=new java.util.BitSet();
-        termHits=TermMatcher.get().collect(projected,projectedCustom,projectedExact,projectedLiteral,()->listener!=null&&listener.isCancelled(),projectedPeople);
+        termHits=TermMatcher.get().collect(projected,projectedCustom,projectedExact,projectedLiteral,()->listener!=null&&listener.isCancelled(),projectedPeople,projectedEntityExact);
         java.util.BitSet people=new java.util.BitSet();
         if(!projectedPeople.isEmpty()){
             int pp=0;
@@ -5225,6 +5231,22 @@ public class MainActivity extends AppCompatActivity {
         if(start<gap.length()){String part=gap.substring(start);row.add(new TextBlock(part,part,false,0f,0));}
         return row;
     }
+    private static TextBlock copyReviewBlock(TextBlock b) {
+        TextBlock n=new TextBlock(b.original,b.current,b.isMutable,b.conf,b.type);
+        n.modelCorrected=b.modelCorrected;n.exp=b.exp;n.restoreGroup=b.restoreGroup;n.whitelistSource=b.whitelistSource;
+        n.userModified=b.userModified;n.reviewed=b.reviewed;n.reviewNumber=b.reviewNumber;return n;
+    }
+    static List<List<TextBlock>> copyReviewRows(List<List<TextBlock>> rows) {
+        List<List<TextBlock>> copy=new ArrayList<>();
+        for(List<TextBlock> row:rows){List<TextBlock> next=new ArrayList<>();for(TextBlock b:row)next.add(copyReviewBlock(b));copy.add(next);}return copy;
+    }
+    public static class TargetSpan { String expected; TargetSpan(String expected) { this.expected = expected; } }
+    public static class ListMarkerSpan {}
+    public static class ClauseLink { ListMarkerSpan listMarkerSpan; List<TargetSpan> targetSpans = new ArrayList<>(); int targetOffset = -1; boolean isDead; }
+    public abstract static class JumpSpan extends ClickableSpan { public int getTargetOffset(Spanned text) { return -1; } }
+    public abstract static class EditSpan extends ClickableSpan {}
+    public static class IgnoredInCopySpan extends android.text.style.CharacterStyle { @Override public void updateDrawState(TextPaint paint) {} }
+
     private static List<int[]> reviewIgnoredRanges(Spanned text){
         List<int[]> ranges=new ArrayList<>();
         for(IgnoredInCopySpan span:text.getSpans(0,text.length(),IgnoredInCopySpan.class)){
@@ -5247,12 +5269,6 @@ public class MainActivity extends AppCompatActivity {
         }
         return mergeReviewBlocks(extractCleanTextFromSpanned(text),positions,prior);
     }
-    public static class TargetSpan { String expected; TargetSpan(String expected) { this.expected = expected; } }
-    public static class ListMarkerSpan {}
-    public static class ClauseLink { ListMarkerSpan listMarkerSpan; List<TargetSpan> targetSpans = new ArrayList<>(); int targetOffset = -1; boolean isDead; }
-    public abstract static class JumpSpan extends ClickableSpan { public int getTargetOffset(Spanned text) { return -1; } }
-    public abstract static class EditSpan extends ClickableSpan {}
-    public static class IgnoredInCopySpan extends android.text.style.CharacterStyle { @Override public void updateDrawState(TextPaint paint) {} }
 
     public static class MyLinkMovementMethod extends LinkMovementMethod {
         private static final MyLinkMovementMethod INSTANCE = new MyLinkMovementMethod();
@@ -6203,15 +6219,6 @@ public class MainActivity extends AppCompatActivity {
     private String interruptedPreview, interruptedPreviewSource;
     private List<List<TextBlock>> interruptedRows = new ArrayList<>();
     private final PausedReviewJournal pausedReview = new PausedReviewJournal();
-    private static TextBlock copyReviewBlock(TextBlock b) {
-        TextBlock n=new TextBlock(b.original,b.current,b.isMutable,b.conf,b.type);
-        n.modelCorrected=b.modelCorrected;n.exp=b.exp;n.restoreGroup=b.restoreGroup;n.whitelistSource=b.whitelistSource;
-        n.userModified=b.userModified;n.reviewed=b.reviewed;n.reviewNumber=b.reviewNumber;return n;
-    }
-    static List<List<TextBlock>> copyReviewRows(List<List<TextBlock>> rows) {
-        List<List<TextBlock>> copy=new ArrayList<>();
-        for(List<TextBlock> row:rows){List<TextBlock> next=new ArrayList<>();for(TextBlock b:row)next.add(copyReviewBlock(b));copy.add(next);}return copy;
-    }
     static final class PausedReviewJournal {
         private String source;
         private static final class Entry {
