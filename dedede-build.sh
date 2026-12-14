@@ -7285,9 +7285,10 @@ public class MainActivity extends AppCompatActivity {
         private android.view.VelocityTracker velocity;
         private float downX, downY;
         private int downScrollY;
-        private boolean moved, shownForGesture, revisionDialogOpen;
+        private boolean moved, revisionDialogOpen, navPressed;
+        private final android.graphics.ColorMatrixColorFilter disabledArrowFilter;
         private long fastUntil;
-        private static final long DISPLAY_MS = 3300L, FADE_MS = 700L;
+        private static final long DISPLAY_MS = 3500L, FADE_MS = 700L;
         private static final float FAST_VELOCITY_DP = 1000f, MIN_GESTURE_DP = 56f, MIN_SCROLL_DP = 64f;
         private final Runnable fadeLater = this::fade;
         private final Runnable hideLater = this::hide;
@@ -7299,7 +7300,22 @@ public class MainActivity extends AppCompatActivity {
             group = findViewById(editor ? R.id.editorCorrectionNav : R.id.outputCorrectionNav);
             previous = findViewById(editor ? R.id.btnEditorPreviousError : R.id.btnOutputPreviousError);
             next = findViewById(editor ? R.id.btnEditorNextError : R.id.btnOutputNextError);
+            android.graphics.ColorMatrix gray = new android.graphics.ColorMatrix();
+            gray.setSaturation(0f);
+            disabledArrowFilter = new android.graphics.ColorMatrixColorFilter(gray);
             previous.setOnClickListener(v -> step(-1)); next.setOnClickListener(v -> step(1));
+            // Keep the whole control visible while a finger is on any available button.
+            View.OnTouchListener keepVisible = (v, event) -> {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN && buttonVisible()) {
+                    navPressed = true; refreshVisibilityTimer();
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    navPressed = false; if (buttonVisible()) refreshVisibilityTimer();
+                }
+                return false;
+            };
+            button.setOnTouchListener(keepVisible);
+            previous.setOnTouchListener(keepVisible); next.setOnTouchListener(keepVisible);
             scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
                 if(b-t!=ob-ot)positionGroup();
                 if(buttonVisible()&&!pastCorrectionList())hide();
@@ -7345,7 +7361,8 @@ public class MainActivity extends AppCompatActivity {
             clearNavFlash(); if(editor)editorNavigationGeneration++;
             velocity = android.view.VelocityTracker.obtain(); velocity.addMovement(event);
             downX = event.getRawX(); downY = event.getRawY(); downScrollY=scroll.getScrollY(); moved = false;
-            shownForGesture = false;
+            // An already visible control must not disappear between consecutive swipes.
+            if (buttonVisible() && pastCorrectionList()) refreshVisibilityTimer();
             return true;
         }
 
@@ -7379,9 +7396,9 @@ public class MainActivity extends AppCompatActivity {
             if (!editor && (expandedEditorOverlay.isShown() || inputEditorOverlay.isShown()
                     || (liveProgrammaticScroll && activeReturnTopGesture != this))) return;
             if (android.os.SystemClock.uptimeMillis() < fastUntil
-                    && Math.abs(y-downScrollY)>=dpPx(MIN_SCROLL_DP) && !shownForGesture) {
-                shownForGesture = true;
-                if (!buttonVisible()) show(false);
+                    && Math.abs(y-downScrollY)>=dpPx(MIN_SCROLL_DP)) {
+                if (buttonVisible()) refreshVisibilityTimer();
+                else show(false);
             }
         }
 
@@ -7421,7 +7438,7 @@ public class MainActivity extends AppCompatActivity {
             // Bottom-aligned group: compensate for its new height and move its centre down
             // by 5% of the visible scroll viewport, clamped so the lower arrow never clips.
             boolean arrows=previous.getVisibility()==View.VISIBLE;
-            int oldHeight=dpPx(arrows?144f:72f), newHeight=dpPx(arrows?133f:57f);
+            int oldHeight=dpPx(arrows?144f:72f), newHeight=dpPx(arrows?125f:57f);
             int bottom=Math.max(0,dpPx(12f)+(oldHeight-newHeight)/2-Math.round(scroll.getHeight()*.05f));
             if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
         }
@@ -7453,8 +7470,10 @@ public class MainActivity extends AppCompatActivity {
             group.setPadding(0,0,0,list.isEmpty()?dpPx(8f):0);
             positionGroup();
             boolean up=!list.isEmpty()&&find(list,-1)!=null, down=!list.isEmpty()&&find(list,1)!=null;
-            previous.setEnabled(up); previous.setAlpha(up?1f:.32f);
-            next.setEnabled(down); next.setAlpha(down?1f:.32f);
+            // Only the group alpha animates. An unavailable direction is gray, never
+            // independently translucent, and does not affect the other direction.
+            previous.setEnabled(up); previous.setAlpha(1f); previous.setColorFilter(up?null:disabledArrowFilter);
+            next.setEnabled(down); next.setAlpha(1f); next.setColorFilter(down?null:disabledArrowFilter);
         }
         void selectBlock(TextBlock block) {
             revisionDialogOpen=true;endGesture(false);
@@ -7482,6 +7501,7 @@ public class MainActivity extends AppCompatActivity {
             jumpToOffset(offset,null);
         }
         private void step(int direction) {
+            if (buttonVisible() && pastCorrectionList()) refreshVisibilityTimer();
             ArrayList<CorrectionNavSpan> list=targets();
             CorrectionNavSpan target=list.isEmpty()?null:find(list,direction);
             if(target!=null)jump(target);else updateButtons();
@@ -7538,21 +7558,29 @@ public class MainActivity extends AppCompatActivity {
         }
         private boolean buttonVisible() { return group.getVisibility() == View.VISIBLE; }
         private void fade() {
-            if (buttonVisible()) group.animate().alpha(0f).setDuration(FADE_MS)
+            if (buttonVisible() && !navPressed) group.animate().alpha(0f).setDuration(FADE_MS)
                     .setInterpolator(new android.view.animation.LinearInterpolator()).start();
+        }
+        private void refreshVisibilityTimer() {
+            if (!buttonVisible()) return;
+            group.removeCallbacks(fadeLater); group.removeCallbacks(hideLater);
+            group.animate().cancel(); group.setAlpha(1f);
+            if (!navPressed) {
+                group.postDelayed(fadeLater, DISPLAY_MS-FADE_MS);
+                group.postDelayed(hideLater, DISPLAY_MS);
+            }
         }
         private void show(boolean explicit) {
             if(!scroll.isShown()||revisionDialogOpen||!pastCorrectionList()){if(buttonVisible())hide();return;}
-            group.removeCallbacks(fadeLater); group.removeCallbacks(hideLater);
-            group.animate().cancel(); group.setAlpha(1f);
             updateButtons(); group.setVisibility(View.VISIBLE);
-            group.postDelayed(fadeLater, DISPLAY_MS-FADE_MS);group.postDelayed(hideLater,DISPLAY_MS);
+            refreshVisibilityTimer();
         }
         void hide() {
+            navPressed = false;
             group.removeCallbacks(fadeLater);group.removeCallbacks(hideLater);group.removeCallbacks(refreshButtons);group.animate().cancel();
             group.setVisibility(View.GONE);group.setAlpha(1f);
         }
-        void reset() { endGesture(false);shownForGesture=false;anchorOrder=-1;clearNavFlash();hide(); }
+        void reset() { endGesture(false);anchorOrder=-1;clearNavFlash();hide(); }
     }
 
     private void observeReturnTopGesture(MotionEvent event) {
@@ -9409,10 +9437,9 @@ public class MainActivity extends AppCompatActivity {
         String[] choices = model
                 ? ("做作".contains(block.original) ? new String[]{"做","作"} : new String[]{"的","地","得"})
                 : new String[]{"采用修改 (" + block.modelCorrected + ")"};
-        String[] options = Arrays.copyOf(choices, choices.length + 5);
-        int restore = choices.length, restoreAll = restore + 1, custom = restore + 2, confirm = restore + 3, whitelist = restore + 4;
-        options[custom] = "手动键入修改";
-        options[confirm] = block.reviewed ? (block.current.equals(block.original) ? "恢复建议并待确认" : "取消确认") : "确认此处 ✓";
+        String[] options = Arrays.copyOf(choices, choices.length + 4);
+        int restore = choices.length, restoreAll = restore + 1, custom = restore + 2, whitelist = restore + 3;
+        options[custom] = "手动修改";
         final boolean[] typing={false};
         options[restore] = (model ? "还原为原字 (" : "还原 (") + block.original + ")";
         options[restoreAll] = "还原此类全部修改（" + countMatchingCorrections(allSentencesBlocks, block) + "处）";
@@ -9421,11 +9448,7 @@ public class MainActivity extends AppCompatActivity {
             if(!canReviewCurrent()||!containsReviewBlock(block))return;
             if (which == whitelist) { jumpToWhitelistFromCorrection(block); return; }
             if(which==custom){typing[0]=true;showReviewTypingDialog(block);return;}
-            if(which==confirm){
-                if(block.reviewed&&block.current.equals(block.original)){block.current=block.modelCorrected;block.userModified=false;}
-                block.reviewed=!block.reviewed;
-            }
-            else if (which == restoreAll) {
+            if (which == restoreAll) {
                 restoreMatchingCorrections(allSentencesBlocks, block);
             } else {
                 block.current = which == restore ? block.original : (model ? choices[which] : block.modelCorrected);
@@ -9456,7 +9479,7 @@ public class MainActivity extends AppCompatActivity {
         if(outputReturnTop!=null){outputReturnTop.revisionDialogOpen=true;outputReturnTop.hide();}
         EditText field=new EditText(this);field.setSingleLine(false);field.setText(block.current);field.setSelection(field.length());
         android.widget.FrameLayout content=new android.widget.FrameLayout(this);content.setPadding(dpPx(20f),0,dpPx(20f),0);content.addView(field,new android.widget.FrameLayout.LayoutParams(-1,-2));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("手动键入修改").setView(content).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("手动修改").setView(content).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{
             if(!containsReviewBlock(block)||!canReviewCurrent())return;
             block.current=field.getText().toString();block.userModified=true;block.reviewed=true;
             renderFinalBlocks();saveReviewedResult();
@@ -10406,14 +10429,14 @@ mkdir -p "app/src/main/res/drawable"
 cat > "app/src/main/res/drawable/ic_error_previous.xml" <<'DEDEDE_SOURCE_EOF'
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="20">
     <path android:fillColor="#FFFFFF" android:strokeColor="#D8DDE3" android:strokeWidth="0.9" android:strokeLineJoin="round" android:pathData="M12,2 L22,16 Q22.6,17 21.2,17 L2.8,17 Q1.4,17 2,16 Z"/>
-    <path android:fillColor="#00000000" android:strokeColor="#E53935" android:strokeWidth="2.1" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M8.5,12.5 L12,8.5 L15.5,12.5"/>
+    <path android:fillColor="#00000000" android:strokeColor="#E53935" android:strokeWidth="1.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M8.5,12.5 L12,8.5 L15.5,12.5"/>
 </vector>
 DEDEDE_SOURCE_EOF
 
 cat > "app/src/main/res/drawable/ic_error_next.xml" <<'DEDEDE_SOURCE_EOF'
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="20">
     <path android:fillColor="#FFFFFF" android:strokeColor="#D8DDE3" android:strokeWidth="0.9" android:strokeLineJoin="round" android:pathData="M2.8,3 L21.2,3 Q22.6,3 22,4 L12,18 L2,4 Q1.4,3 2.8,3 Z"/>
-    <path android:fillColor="#00000000" android:strokeColor="#E53935" android:strokeWidth="2.1" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M8.5,7.5 L12,11.5 L15.5,7.5"/>
+    <path android:fillColor="#00000000" android:strokeColor="#E53935" android:strokeWidth="1.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M8.5,7.5 L12,11.5 L15.5,7.5"/>
 </vector>
 DEDEDE_SOURCE_EOF
 
@@ -10506,11 +10529,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
                         <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
-                            <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="16.8dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
                             <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                            <Space android:layout_width="1dp" android:layout_height="4dp"/>
-                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="0dp" android:paddingBottom="16.8dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
                         </LinearLayout>
                     </FrameLayout>
                 </LinearLayout>
@@ -10558,11 +10579,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
             <LinearLayout android:id="@+id/editorCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
-                <Space android:layout_width="1dp" android:layout_height="4dp"/>
+                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="16.8dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
                 <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                <Space android:layout_width="1dp" android:layout_height="4dp"/>
-                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:padding="8.4dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="8.4dp" android:paddingEnd="8.4dp" android:paddingTop="0dp" android:paddingBottom="16.8dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
             </LinearLayout>
         </FrameLayout>
     </FrameLayout>
