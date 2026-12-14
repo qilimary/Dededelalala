@@ -46,8 +46,8 @@ android {
         applicationId "com.app.dededi.pte"
         minSdk 24
         targetSdk 36
-        versionCode 52
-        versionName "5.2"
+        versionCode 53
+        versionName "5.3"
         ndk { abiFilters "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags ""; arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
     }
@@ -174,7 +174,7 @@ cmake_minimum_required(VERSION 3.10.2)
 project("dedede")
 add_library(dedede SHARED pinyin_jni.cpp native-lib.cpp key-part-a.cpp key-part-b.cpp)
 target_compile_features(dedede PRIVATE cxx_std_17)
-target_compile_options(dedede PRIVATE -O2 -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_compile_options(dedede PRIVATE -O3 -fvisibility=hidden -ffunction-sections -fdata-sections)
 find_library(log-lib log)
 target_link_libraries(dedede ${log-lib} android -Wl,--gc-sections)
 DEDEDE_SOURCE_EOF
@@ -448,10 +448,12 @@ public final class Proofreader {
         for(int p=0;p<text.length();p++){
             if((p&255)==0&&cancelled.getAsBoolean())return null;
             int node=roots[text.charAt(p)];if(node==0)continue;
+            int longestEnd=0;
             for(int end=p+1;node!=0;end++){
-                if(terminals[node])Arrays.fill(mask,p,end,true);
+                if(terminals[node])longestEnd=end;
                 if(end==text.length())break;node=child(node,text.charAt(end));
             }
+            if(longestEnd>0)Arrays.fill(mask,p,longestEnd,true);
         }
         return mask;
     }
@@ -628,7 +630,7 @@ public final class Proofreader {
             if(literals[p])continue;
             for(String word:REPEATS){
                 if(c!=word.charAt(0)||p>=word.length()&&text.regionMatches(p-word.length(),word,0,word.length()))continue;int stop=p+word.length()*2;
-                if(stop>text.length()||!text.startsWith(word+word,p)||!left(text,p,DUP_LEFT_WORDS)&&!suffix(text,p,LEFT_WORDS))continue;
+                if(stop>text.length()||!text.startsWith(word,p)||!text.startsWith(word,p+word.length())||!left(text,p,DUP_LEFT_WORDS)&&!suffix(text,p,LEFT_WORDS))continue;
                 while(text.startsWith(word,stop))stop+=word.length();
                 if(!namedUse(text,stop)&&!any(custom,p,stop)&&!any(exact,p,stop)&&!any(literals,p,stop))pending.add(new Edit(p,text.substring(p,stop),word,"","repeat:word"));
             }
@@ -679,13 +681,13 @@ import java.util.function.BooleanSupplier;
 
 /** Document-scoped evidence. Only the two read-only indices survive between articles. */
 final class TermMatcher {
-    private static final String[] INTRO = words("全称是 全称为 正式名称是 正式名称为 代号是 代号为 代号叫 代号 名字叫 名字是 招牌上写着 地图上标着 名叫 名为 叫作 叫做 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 署名为 自称叫");
+    private static final String[] INTRO = words("全称是 全称为 正式名称是 正式名称为 代号是 代号为 代号叫 代号 名字叫 名字是 招牌上写着 地图上标着 名叫 名为 叫作 叫做 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 署名为 笔名是 笔名叫 艺名是 艺名叫 化名是 化名叫 自称叫");
     private static final String[] MOVE = words("来到了 走过 来到过 到了 去了 住在 守在 经过 赶到 来到 抵达 前往 走进 走出 走到 回到 路过 离开 位于 途经 就在 约在 站在 在 到 去 从 向");
     private static final String[] SUBJECT = words("只见 看见 看向 转向 望向 望着 看着 喊住 叫住 见到 遇见 告诉 问道 随后 后来 接着 然后 突然 忽然 此时 这时 只听 那位");
     private static final String[] OBJECT = words("看见 望向 喊住 叫住 遇见 见到 采访 找到了");
     private static final String[] JOINT = words("以及 分别 另一个 另一位 另一座 另有 又名 别名 原名 曾用名 又称 化名 笔名 昵称 绰号 和 与 跟 及 、");
-    private static final String SITE = "广场|大厦|公园|车站|剧院|书店|书院|山庄|大桥|码头|酒店|宾馆|小区|商场|商厦|机场|客栈|茶馆|酒楼|古镇|新村|中学|小学|医院|大街|大道|胡同";
-    private static final String ACTION = "问道|说道|笑道|答道|喊道|低声说|轻声说|回答|点点头|点头|摇头|抬头|哼着|拿着|拿开|走后|皱眉|推门|转身|走进|走来|起身|开口|挥手|叹气|望着|看向|反问道|应声道|轻声道|沉声道|低声道|小声说|笑着说|摇了摇头|点了点头|抬了抬头|摇摇头|愣了愣|回过头|挑眉|摆手|开门|推开门|说|问";
+    private static final String SITE = "广场|大厦|公园|车站|剧院|书店|书院|山庄|大桥|码头|酒店|宾馆|小区|商场|商厦|机场|客栈|茶馆|酒楼|古镇|新村|中学|小学|大学|学院|医院|诊所|派出所|博物馆|图书馆|体育馆|美术馆|动物园|植物园|产业园|科技园|软件园|工业园|花园|庄园|别院|祠堂|驿站|渡口|海港|渔港|水库|牧场|林场|公馆|会馆|饭庄|酒家|茶楼|咖啡馆|大街|大道|胡同|弄堂";
+    private static final String ACTION = "问道|说道|笑道|答道|喊道|补充道|解释道|提醒道|感叹道|嘟囔道|嘀咕道|冷笑道|苦笑道|轻笑道|低声说|轻声说|回答|点点头|点头|摇头|抬头|哼着|拿着|拿开|走后|皱眉|皱了皱眉|推门|转身|转过身|转过头|站起身|走进|走来|起身|开口|挥手|叹气|叹了口气|笑了笑|愣了一下|望着|看向|反问道|应声道|轻声道|沉声道|低声道|小声说|笑着说|摇了摇头|点了点头|抬了抬头|摇摇头|愣了愣|回过头|挑眉|摆手|开门|推开门|说|问";
     private static final int PLACE_MARK=0, ACTION_MARK=1, INTRO_MARK=2, OBJECT_MARK=3;
     private static final class Marker {
         final String text; final int kind;
@@ -705,7 +707,7 @@ final class TermMatcher {
         return table;
     }
     private static final String BAD_STEM = "的了着过去从在到向把被与和及跟就去是为有又也都还正在称叫名走来抵离赶进出入这那他她我你您它很将让往对说问";
-    private static final String SHAPE = "未末晴睛己已戊戌祎袆汨汩晏宴钧钓玮玫";
+    private static final String SHAPE = "未末晴睛己已戊戌祎袆汨汩晏宴钧钓玮玫侯候赢嬴傅博粟栗崇祟戎戒徙徒菅管刺剌";
     private static final String DOCUMENT_TERM="正文术语复现";
     private static final int DOCUMENT_TERM_DISTANCE=2500;
     private static final int MAX_NAME_LENGTH=10, MAX_NAME_PART=5;
@@ -1061,7 +1063,7 @@ final class TermMatcher {
         int lo=Math.max(0,start-DOCUMENT_TERM_DISTANCE),hi=Math.min(s.length(),end+DOCUMENT_TERM_DISTANCE);
         int at=s.indexOf(name,lo);while(at>=0&&at<hi){if(at<start||at>=end)return true;at=s.indexOf(name,at+name.length());}
         // A reduplicated name or a common surname is only a weak supporting cue; a gesture is still required.
-        return name.length()==2&&name.charAt(0)==name.charAt(1)||name.length()<=3&&"赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严华金魏陶姜谢邹苏潘范彭鲁马苗方任袁柳唐罗薛叶黎林徐高梁郭黄胡刘陆江顾白夏宋沈萧程许温傅于韩杜贺孟肖钟姚许邵田董贾邱余曾邓蔡丁邵贾".indexOf(name.charAt(0))>=0;
+        return name.length()==2&&name.charAt(0)==name.charAt(1)||name.length()<=3&&SURNAMES.indexOf(name.charAt(0))>=0||name.length()<=4&&isCompoundSurname(name);
     }
     private static boolean nameCharAt(String s,int i){return i<s.length()&&nameChar(s.charAt(i));}
     private static boolean edge(String s,int at){return at<0||at>=s.length()||(!han(s.charAt(at))&&!Character.isLetterOrDigit(s.charAt(at))&&s.charAt(at)!='_');}
@@ -1345,15 +1347,23 @@ final class TermMatcher {
             hits.removeIf(h->(h.reason.equals(ENTITY)||h.reason.equals(SUSPECTED_TYPO))&&(paired.contains(h.value)||
                 paired.contains(s.substring(h.start,h.end))||pairedShapes.contains(shapeKey(h.value))));
     }
-    private static final String[] PERSONAL_INTRO=words("名字叫 名字是 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 自称叫");
-    private static final String SURNAMES="赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严华金魏陶姜谢邹苏潘范彭鲁马苗方任袁柳唐罗薛叶黎林徐高梁郭黄胡刘陆江顾白夏宋萧程温傅于杜贺孟肖钟姚邵田董贾邱余曾邓蔡丁";
+    private static final String[] PERSONAL_INTRO=words("名字叫 名字是 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 署名为 笔名是 笔名叫 艺名是 艺名叫 化名是 化名叫 自称叫");
+    private static final String SURNAMES="赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严华金魏陶姜谢邹苏潘范彭鲁马苗方任袁柳唐罗薛叶黎林徐高梁郭黄胡刘陆江顾白夏宋萧程温傅于杜贺孟肖钟姚邵田董贾邱余曾邓蔡丁谭廖熊崔史段雷侯汪戴尹乔赖龚庞樊殷施洪翟颜倪季莫齐康伍汤郝葛俞章穆纪祝阮闵霍虞柯卢房裘缪郁戚喻窦岑裴荣翁甄靳焦詹符景宁甘厉辛聂冷饶关骆梅盛庄晏柴瞿阎艾耿匡寇凌桑桂狄邢鲍费";
+    private static final Set<String> COMPOUND_SURNAMES=new HashSet<>(Arrays.asList(
+        "欧阳","司马","上官","诸葛","夏侯","东方","皇甫","尉迟","公孙","慕容","长孙","宇文","司徒","司空","轩辕","令狐","南宫","独孤","百里","呼延","西门","端木","赫连","拓跋","太史","申屠","仲孙","钟离"
+    ));
+    private static boolean isCompoundSurname(String name){
+        return name.length()>=3&&COMPOUND_SURNAMES.contains(name.substring(0,2));
+    }
     private static boolean plausiblePerson(String name){
         if(name.indexOf('·')>=0)return true;
-        if(name.length()>3)return false;
+        if(name.length()>4)return false;
         for(int i=0;i<name.length();i++)if(BAD_STEM.indexOf(name.charAt(i))>=0)return false;
+        if(isCompoundSurname(name))return true;
+        if(name.length()==4)return false;
         return SURNAMES.indexOf(name.charAt(0))>=0 || name.length()==2&&name.charAt(0)==name.charAt(1);
     }
-    private static final String PLACE_NAMING="地图上标着|地名叫|地名是|地名为|村名叫|镇名叫|城名叫|村名是|镇名是";
+    private static final String PLACE_NAMING="地图上标着|地名叫|地名是|地名为|村名叫|镇名叫|城名叫|县名叫|岛名叫|山名叫|村名是|镇名是|城名是|县名是|岛名是|山名是";
     private static final String PLACE_TRAVEL="抵达|前往|来到|回到|途经|路过|离开|走进|走出|赶到|位于|返回";
     private static final java.util.regex.Pattern PLACE_EVIDENCE=java.util.regex.Pattern.compile(
         "("+PLACE_NAMING+")([\\u3400-\\u9fff]{2,9})(?=$|[，。！？；、：,.!?;\\s”」』])|("+PLACE_TRAVEL+")([\\u3400-\\u9fff]{2,5}?(?:"+SITE+"|省|市|县|镇|乡|村|岛|山|湖|河|湾|城|区))(?=$|[，。！？；、：,.!?;\\s”」』]|附近|一带|境内|东侧|西侧|南侧|北侧)");
@@ -1473,13 +1483,28 @@ final class TermMatcher {
         }
     }
     private void resolve(String text,List<List<Mention>> variants,List<Hit> hits,char groupKind){
-        if(variants.size()!=2)return;
+        if(variants.size()<2||variants.size()>4)return;
         for(List<Mention> occurrences:variants)
             for(Mention mention:occurrences)if(mention.joint)return;
+        List<Mention> dominant=null;
+        if(variants.size()>2){
+            int best=0,second=0;
+            for(List<Mention> occ:variants){
+                int sz=occ.size();
+                if(sz>best){second=best;best=sz;dominant=occ;}
+                else if(sz>second)second=sz;
+            }
+            if(dominant==null||best<4||best<second*3||second>2)return;
+            for(List<Mention> occ:variants){
+                if(occ==dominant)continue;
+                for(Mention m:occ)if(m.intro)return;
+            }
+        }
         boolean shape=groupKind=='V',near=groupKind=='N';
         for(List<Mention> few:variants){
-            if(few.size()>2)continue;
+            if(few==dominant||few.size()>2)continue;
             for(List<Mention> many:variants){
+                if(dominant!=null&&many!=dominant)continue;
                 if(few==many||many.size()<few.size())continue;
                 if(few.get(0).person){
                     resolvePerson(text,few,many,hits,shape,near);continue;
@@ -2359,12 +2384,31 @@ public final class CorrectionCore {
         }
         if (runStart < text.length()) { String run = text.substring(runStart); blocks.add(new MainActivity.TextBlock(run, run, false, 0f, 0)); }
     }
-    private static void markIgnoreWords(String text, boolean[] ignored) {
+    private static volatile java.util.Map<Character, String[]> ignoreWordBuckets;
+    private static java.util.Map<Character, String[]> getIgnoreWordBuckets() {
+        java.util.Map<Character, String[]> cached = ignoreWordBuckets;
+        if (cached != null) return cached;
+        java.util.Map<Character, List<String>> grouped = new java.util.HashMap<>();
         for (String word : MainActivity.IGNORE_WORDS) {
-            int index = text.indexOf(word);
-            while (index >= 0) {
-                Arrays.fill(ignored, index, Math.min(ignored.length, index + word.length()), true);
-                index = text.indexOf(word, index + 1);
+            if (word != null && !word.isEmpty()) grouped.computeIfAbsent(word.charAt(0), k -> new ArrayList<>()).add(word);
+        }
+        java.util.Map<Character, String[]> built = new java.util.HashMap<>(grouped.size() * 2);
+        for (java.util.Map.Entry<Character, List<String>> e : grouped.entrySet()) {
+            built.put(e.getKey(), e.getValue().toArray(new String[0]));
+        }
+        ignoreWordBuckets = built;
+        return built;
+    }
+    private static void markIgnoreWords(String text, boolean[] ignored) {
+        java.util.Map<Character, String[]> buckets = getIgnoreWordBuckets();
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            String[] words = buckets.get(text.charAt(i));
+            if (words == null) continue;
+            for (String word : words) {
+                if (text.startsWith(word, i)) {
+                    Arrays.fill(ignored, i, Math.min(ignored.length, i + word.length()), true);
+                }
             }
         }
     }
@@ -2468,7 +2512,8 @@ public final class CorrectionCore {
                     else if (marker == fenceChar) fenced = false;
                 } else if (!fenced && !hasOtherScript && ((hasHan && (hasAscii || hasDouble)) || (hasLatin && hasChinese))) {
                     // Never modify indented code, tables, markup, formulas or recognisable code lines.
-                    if ((first == start || text.charAt(start) != '\t') && first - start < 4 && (!technicalHint || !CODE.matcher(text).region(start, end).find())) {
+                    boolean isCodeLine = technicalHint && CODE.matcher(text).region(start, end).find();
+                    if ((first == start || text.charAt(start) != '\t') && first - start < 4 && !isCodeLine) {
                         boolean[] technical = null;
                         if (technicalHint) {
                             Matcher m = TECH.matcher(text).region(start, end);
@@ -2524,7 +2569,7 @@ public final class CorrectionCore {
                         }
                     }
                 }
-                if (!fenced && hasDouble && !CODE.matcher(text).region(start,end).find()) {
+                if (!fenced && hasDouble && (!technicalHint || !CODE.matcher(text).region(start,end).find())) {
                     for (int j=start;j<end;j++) {
                         if (escaped(text,j,start)) continue;
                         char q=edits!=null&&edits[j]!=0?edits[j]:text.charAt(j);
@@ -2540,20 +2585,28 @@ public final class CorrectionCore {
                         }
                     }
                 }
-                start = end + 1;
+                start = (end < n && text.charAt(end) == '\r' && end + 1 < n && text.charAt(end + 1) == '\n') ? end + 2 : end + 1;
             }
             return edits;
         }
 
         private static boolean doubleMark(char c) { return c=='"'||c=='＂'||c=='“'||c=='”'; }
         private static final Pattern SPEECH_INTRO = Pattern.compile("(?:说|问|答|道|喊|叫|吼|嘀咕|嘟囔|解释|回答|反问|提醒|叮嘱|强调|低语|念道|写道|说道|问道|答道)[：:]\\s*$");
+        private static final Pattern SPEECH_INTRO_EXCLUDE = Pattern.compile("(?:小说|传说|学说|解说|说明|问答|频道|道路|说道具)[：:]\\s*$");
         private static final Pattern SPEECH_TAIL = Pattern.compile("[，,]?\\s*[\\u3400-\\u9fff\\uf900-\\ufaff]{1,18}(?:说|问|答|道|喊|叫|吼|嘀咕|嘟囔|回答|反问|说道|问道|答道)[。！？!?]$");
+        private static final Pattern SUBJECT_LEAD = Pattern.compile("^(?:随后|然后|接着|突然|此时|这时|只见)");
+        private static final Pattern SUBJECT_TRAIL = Pattern.compile("(?:轻轻地?|缓缓地?|无奈地?|忍不住|又|便|就|微微地?|默默地?)$");
+        private static final Pattern SUBJECT_PRONOUN = Pattern.compile("^(?:他|她|我|你|您|他们|她们|我们|你们|两人|众人|那人|这人|对方|男人|女人|少年|少女|老人|孩子|男子|女子)$");
         private static boolean escaped(String s,int p,int start) { int n=0;while(p>start&&s.charAt(--p)=='\\')n++;return (n&1)!=0; }
         private static boolean terminal(char c) { return "。！？!?".indexOf(c)>=0; }
+        private static boolean hasFirstSecondPronoun(String s,int a,int b) {
+            for(int j=a;j<b;j++){char c=s.charAt(j);if(c=='我'||c=='你'||c=='您'||c=='咱')return true;}
+            return false;
+        }
         private static boolean speechIntro(String s,int start,int end) {
             if (end-start>60 || end<=start) return false;
             String prefix=s.substring(start,end);
-            if (prefix.matches(".*(?:小说|传说|学说|解说|说明|问答|频道|道路|说道具)[：:]\\s*$")) return false;
+            if (SPEECH_INTRO_EXCLUDE.matcher(prefix).find()) return false;
             return SPEECH_INTRO.matcher(prefix).find();
         }
         // Accept a Chinese quotation with foreign names/short English fragments, but never code, escapes, or nested double quotes.
@@ -2572,9 +2625,9 @@ public final class CorrectionCore {
             String subject=normalized.substring(0,m.start());
             int cut=Math.max(subject.lastIndexOf('，'),subject.lastIndexOf(','));
             if(cut>=0)subject=subject.substring(cut+1);
-            subject=subject.replaceFirst("^(?:随后|然后|接着|突然|此时|这时|只见)","");
-            subject=subject.replaceFirst("(?:轻轻地?|缓缓地?|无奈地?|忍不住|又|便|就|微微地?|默默地?)$","");
-            if(subject.matches("(?:他|她|我|你|您|他们|她们|我们|你们|两人|众人|那人|这人|对方|男人|女人|少年|少女|老人|孩子|男子|女子)"))return true;
+            subject=SUBJECT_LEAD.matcher(subject).replaceFirst("");
+            subject=SUBJECT_TRAIL.matcher(subject).replaceFirst("");
+            if(SUBJECT_PRONOUN.matcher(subject).matches())return true;
             return TermMatcher.quoteActor(s,start,e-1,subject);
         }
         // Use a separately identified person, not an arbitrary protected word or location.
@@ -2591,15 +2644,14 @@ public final class CorrectionCore {
         }
         private static boolean personalSpeech(String s,int a,int b) {
             // A general action is weaker evidence than an explicit speaking verb.
-            return a<b&&s.substring(a,b).matches(".*[我你您咱].*");
+            return a<b&&hasFirstSecondPronoun(s,a,b);
         }
         private static boolean dialogueBody(String s,int a,int b,int start,boolean[] tech,boolean[] literal,boolean gesture) {
             if(simpleSpeech(s,a,b,start,tech,literal))return true;
             if(!gesture||b-a<4||b-a>160||!quoteBody(s,a,b,start,tech,literal)||!han(s.charAt(a)))return false;
             // A visibly unfinished utterance is eligible only when first/second-person speech is apparent.
-            String body=s.substring(a,b);
-            if(!(body.endsWith("……")||body.endsWith("...")||body.endsWith("…")))return false;
-            if(!body.matches(".*[我你您咱].*"))return false;
+            if(!(s.startsWith("……",b-2)||s.startsWith("...",b-3)||s.charAt(b-1)=='…'))return false;
+            if(!hasFirstSecondPronoun(s,a,b))return false;
             for(int j=a;j<b;j++)if(terminal(s.charAt(j))||"‘’「」『』：:".indexOf(s.charAt(j))>=0)return false;
             return true;
         }
@@ -2929,7 +2981,12 @@ public class FilePickerActivity extends Activity {
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/pdf", "image/*"});
-        startActivityForResult(intent, 103);
+        try {
+            startActivityForResult(intent, 103);
+        } catch (android.content.ActivityNotFoundException e) {
+            AppToast.show(this, "未找到可用的文件管理器", Toast.LENGTH_SHORT);
+            finish();
+        }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -2996,7 +3053,7 @@ public final class FiveCharInference {
             if(right-left+1>=reviewRun&&raw[best]<REVIEW_CONFIDENCE){
                 boolean[] single=new boolean[n];single[i]=true;start=System.nanoTime();scores=engine.forward(enc.ids,single);out.modelNanos+=System.nanoTime()-start;out.calls++;out.reviews++;validate(scores,n);
             }
-            float[] probabilities=softmax(scores,i*5+group,count,temperature);best=argmax(probabilities);
+            float[] probabilities=(scores==first&&temperature==1f)?raw:softmax(scores,i*5+group,count,temperature);if(probabilities!=raw)best=argmax(probabilities);
             out.labels[p]=group+best;out.confidence[p]=probabilities[best];out.probabilities[p]=probabilities;
         }
         return out;
@@ -3220,7 +3277,9 @@ public class FloatingService extends Service {
                     String chunk = s.subSequence(start, start + count).toString();
                     if (MainActivity.hasSymbolBurst(chunk)) AppExecutors.MAIN.post(() -> MainActivity.checkAndPromptCleanup(FloatingService.this, editFloatInput.getText().toString(), cleaned -> {
                         if (!cleaned.equals(editFloatInput.getText().toString())) {
-                            MainActivity.isCleanDialogOpen = true; editFloatInput.setText(cleaned); editFloatInput.setSelection(cleaned.length()); publishFloatText(cleaned); MainActivity.isCleanDialogOpen = false;
+                            MainActivity.isCleanDialogOpen = true;
+                            try { editFloatInput.setText(cleaned); editFloatInput.setSelection(cleaned.length()); publishFloatText(cleaned); }
+                            finally { MainActivity.isCleanDialogOpen = false; }
                         }
                     }));
                 }
@@ -3331,10 +3390,12 @@ public class FloatingService extends Service {
         try { windowManager.updateViewLayout(floatView, params); } catch (Exception ignored) {}
     }
 
-    private void showStatus(String message, boolean autoHide) {
+    private void showStatus(String message, boolean autoHide) { showStatus(message, autoHide, false); }
+
+    private void showStatus(String message, boolean autoHide, boolean keepProgress) {
         AppExecutors.MAIN.post(() -> {
             if (destroyed) return;
-            tvStatus.setText(message); statusContainer.setVisibility(View.VISIBLE); floatProgressBar.setVisibility(View.GONE); statusContainer.removeCallbacks(hideStatusRunnable);
+            tvStatus.setText(message); statusContainer.setVisibility(View.VISIBLE); floatProgressBar.setVisibility(keepProgress ? View.VISIBLE : View.GONE); statusContainer.removeCallbacks(hideStatusRunnable);
             if (autoHide) statusContainer.postDelayed(hideStatusRunnable, 3000);
         });
     }
@@ -3412,7 +3473,7 @@ public class FloatingService extends Service {
         isChecking = true; isInterruptRequested = false; btnFloatSwitch.setEnabled(false); lastErrorShownAt = 0;
         synchronized (errorStatusLock) { visibleErrorLines.clear(); errorStatusFlushScheduled = false; }
         AppExecutors.MAIN.removeCallbacks(errorStatusFlushRunnable);
-        showStatus("正在纠错……", false); floatProgressBar.setVisibility(View.VISIBLE); floatProgressBar.setProgress(0); circleSpin.setVisibility(View.VISIBLE);
+        showStatus("正在纠错……", false, true); floatProgressBar.setVisibility(View.VISIBLE); floatProgressBar.setProgress(0); circleSpin.setVisibility(View.VISIBLE);
 
         AppExecutors.INFERENCE.execute(() -> {
             boolean proAcquired = false;
@@ -3542,21 +3603,32 @@ import java.util.regex.*;
 /** HCAM v6 character + Latin BPE, retaining original UTF-16 UI offsets. */
 public final class HcamTokenizer {
     private final Map<String,Integer> vocab = new HashMap<>(), ranks = new HashMap<>();
+    private final int[] bmpVocab = new int[65536];
     private final Set<String> latinVocab = new HashSet<>();
     private static final Pattern LATIN = Pattern.compile("\\p{IsLatin}[\\p{IsLatin}\\p{M}]*");
     public static final class Encoded {
         public final long[] ids; public final int[] starts, ends;
-        Encoded(List<Long> tokens,List<Integer> a,List<Integer> b) {
-            ids=new long[tokens.size()]; starts=new int[ids.length]; ends=new int[ids.length];
-            for(int i=0;i<ids.length;i++){ids[i]=tokens.get(i);starts[i]=a.get(i);ends[i]=b.get(i);}
+        Encoded(long[] ids,int[] starts,int[] ends) { this.ids=ids; this.starts=starts; this.ends=ends; }
+    }
+    private static final class IntBuf {
+        long[] ids; int[] starts, ends; int size;
+        IntBuf(int cap) { int n=Math.max(16,cap); ids=new long[n]; starts=new int[n]; ends=new int[n]; }
+        void add(int token,int s,int e) {
+            if(size==ids.length){int n=size*2; ids=Arrays.copyOf(ids,n); starts=Arrays.copyOf(starts,n); ends=Arrays.copyOf(ends,n);}
+            ids[size]=token; starts[size]=s; ends[size]=e; size++;
         }
+        Encoded build() { return new Encoded(Arrays.copyOf(ids,size),Arrays.copyOf(starts,size),Arrays.copyOf(ends,size)); }
     }
     public HcamTokenizer(String json) throws JSONException {
         JSONObject obj=new JSONObject(json);
         if(!"HCAM-character-latin-bpe-tokenizer".equals(obj.getString("format")) || obj.getInt("version")!=6 || !"selective_v1".equals(obj.getString("latin_case_policy"))) throw new IllegalArgumentException("HCAM V2 tokenizer 格式/版本不匹配");
         JSONArray pieces=obj.getJSONArray("pieces");
         if(pieces.length()!=23000) throw new IllegalArgumentException("HCAM V2 词表大小不匹配");
-        for(int i=0;i<pieces.length();i++) if(vocab.put(pieces.getString(i),i)!=null) throw new IllegalArgumentException("词表包含重复项");
+        for(int i=0;i<pieces.length();i++){
+            String piece=pieces.getString(i);
+            if(vocab.put(piece,i)!=null) throw new IllegalArgumentException("词表包含重复项");
+            if(piece.length()==1) bmpVocab[piece.charAt(0)]=i;
+        }
         String[] special={"<unk>","<pad>","<bos>","<eos>","<用户>","<助手>","<换行>","<段落>"};
         for(int i=0;i<special.length;i++) if(!special[i].equals(pieces.getString(i))) throw new IllegalArgumentException("特殊 token 不匹配");
         int[] expected={472,510,561,724,496};
@@ -3566,46 +3638,85 @@ public final class HcamTokenizer {
         JSONArray merges=bpe.getJSONArray("merges");
         for(int i=0;i<merges.length();i++){JSONArray pair=merges.getJSONArray(i);ranks.put(pair.getString(0)+"\0"+pair.getString(1),i);}
     }
-    private int id(String s){return vocab.getOrDefault(s,0);}
+    private int id(String s){return s.length()==1?bmpVocab[s.charAt(0)]:vocab.getOrDefault(s,0);}
     private static boolean newline(char c){return c=='\r'||c=='\n'||c=='\u2028'||c=='\u2029';}
+    private static boolean maybeLatinStart(char c){
+        if(c<'A')return false;
+        if(c<='Z'||(c>='a'&&c<='z'))return true;
+        if(c<0x00C0)return c=='\u00AA'||c=='\u00BA';
+        if((c>=0x3000&&c<=0x9FFF)||(c>=0xF900&&c<=0xFAFF)||(c>=0xFF00&&c<=0xFF20)||(c>=0xFF5B&&c<=0xFFFF))return false;
+        return true;
+    }
     static String normalizeLatin(String word){
+        int len=word.length();
+        boolean asciiOnly=true;
+        for(int i=0;i<len;i++){if(word.charAt(i)>=0x80){asciiOnly=false;break;}}
+        if(asciiOnly){
+            int casedCount=0; boolean upper=false,lower=false,title=true;
+            for(int i=0;i<len;i++){
+                char c=word.charAt(i);
+                boolean isU=c>='A'&&c<='Z', isL=c>='a'&&c<='z';
+                if(isU||isL){
+                    if(casedCount==0)title=isU;
+                    else if(!isL)title=false;
+                    casedCount++; upper|=isU; lower|=isL;
+                }
+            }
+            if(casedCount==0)title=false;
+            boolean keep=(casedCount==1&&upper)||(upper&&!lower)||(upper&&lower&&!title);
+            if(keep||!upper)return word;
+            char[] out=new char[len];
+            for(int i=0;i<len;i++){char c=word.charAt(i);out[i]=(c>='A'&&c<='Z')?(char)(c+32):c;}
+            return new String(out);
+        }
         List<Integer> cased=new ArrayList<>();
         word.codePoints().forEach(c->{String x=new String(Character.toChars(c));if(!x.toLowerCase(Locale.ROOT).equals(x.toUpperCase(Locale.ROOT)))cased.add(c);});
         boolean upper=false,lower=false,title=!cased.isEmpty()&&Character.isUpperCase(cased.get(0));
         for(int i=0;i<cased.size();i++){int c=cased.get(i);upper|=Character.isUpperCase(c);lower|=Character.isLowerCase(c);if(i>0&&!Character.isLowerCase(c))title=false;}
         boolean keep=(cased.size()==1&&upper)||(upper&&!lower)||(upper&&lower&&!title);
         if(keep)return word;
-        StringBuilder s=new StringBuilder();
+        StringBuilder s=new StringBuilder(len);
         word.codePoints().forEach(c->{String orig=new String(Character.toChars(c));String low=orig.toLowerCase(Locale.ROOT);s.append(low.codePointCount(0,low.length())==1&&low.length()==orig.length()?low:orig);});
         return s.toString();
     }
-    private void latin(String original,int offset,List<Long> ids,List<Integer> starts,List<Integer> ends){
-        String word=normalizeLatin(original);List<String> parts=new ArrayList<>();
-        word.codePoints().forEach(c->parts.add(new String(Character.toChars(c))));
+    private void latin(String original,int offset,IntBuf out){
+        String word=normalizeLatin(original);List<String> parts=new ArrayList<>(word.length());
+        for(int i=0;i<word.length();){int cp=word.codePointAt(i);int n=Character.charCount(cp);parts.add(word.substring(i,i+n));i+=n;}
         boolean fallback=parts.size()>128;
-        for(String p:parts)if(!latinVocab.contains(p))fallback=true;
+        if(!fallback)for(String p:parts)if(!latinVocab.contains(p)){fallback=true;break;}
         if(!fallback){
             while(parts.size()>1){int best=-1,rank=Integer.MAX_VALUE;
                 for(int i=0;i+1<parts.size();i++){Integer r=ranks.get(parts.get(i)+"\0"+parts.get(i+1));if(r!=null&&r<rank){rank=r;best=i;}}
                 if(best<0)break;parts.set(best,parts.get(best)+parts.remove(best+1));
             }
-            for(String p:parts)if(!vocab.containsKey(p))fallback=true;
+            for(String p:parts)if(!vocab.containsKey(p)){fallback=true;break;}
         }
-        if(fallback){parts.clear();word.codePoints().forEach(c->parts.add(new String(Character.toChars(c))));}
-        int p=offset;for(String piece:parts){ids.add((long)id(piece));starts.add(p);p+=piece.length();ends.add(p);}
+        if(fallback){parts.clear();for(int i=0;i<word.length();){int cp=word.codePointAt(i);int n=Character.charCount(cp);parts.add(word.substring(i,i+n));i+=n;}}
+        int p=offset;for(String piece:parts){out.add(id(piece),p,p+piece.length());p+=piece.length();}
     }
     public Encoded encode(String text){
-        List<Long> ids=new ArrayList<>();List<Integer> starts=new ArrayList<>(),ends=new ArrayList<>();
-        Matcher latin=LATIN.matcher(text);
-        for(int p=0;p<text.length();){
+        int len=text.length();
+        IntBuf out=new IntBuf(len);
+        Matcher latin=null;
+        for(int p=0;p<len;){
             int start=p,token;
-            if(text.startsWith("<用户>",p)||text.startsWith("<助手>",p)){token=text.startsWith("<用户>",p)?4:5;p+=4;}
-            else if(newline(text.charAt(p))){int count=0;while(p<text.length()&&newline(text.charAt(p))){if(text.charAt(p++)=='\r'&&p<text.length()&&text.charAt(p)=='\n')p++;count++;}token=count>=2?7:6;}
-            else if(latin.region(p,text.length()).lookingAt()){int end=latin.end();latin(text.substring(p,end),p,ids,starts,ends);p=end;continue;}
-            else {int cp=text.codePointAt(p);p+=Character.charCount(cp);token=cp>=0xe000&&cp<=0xe003?4+cp-0xe000:id(text.substring(start,p));}
-            ids.add((long)token);starts.add(start);ends.add(p);
+            char c=text.charAt(p);
+            if(c=='<'&&(text.startsWith("<用户>",p)||text.startsWith("<助手>",p))){token=text.charAt(p+1)=='用'?4:5;p+=4;}
+            else if(newline(c)){int count=0;while(p<len&&newline(text.charAt(p))){if(text.charAt(p++)=='\r'&&p<len&&text.charAt(p)=='\n')p++;count++;}token=count>=2?7:6;}
+            else if(maybeLatinStart(c)){
+                if(latin==null)latin=LATIN.matcher(text);
+                if(latin.region(p,len).lookingAt()){int end=latin.end();latin(text.substring(p,end),p,out);p=end;continue;}
+                int cp=text.codePointAt(p);int cc=Character.charCount(cp);p+=cc;
+                token=cp>=0xe000&&cp<=0xe003?4+cp-0xe000:(cc==1?bmpVocab[c]:vocab.getOrDefault(text.substring(start,p),0));
+            }
+            else if(!Character.isHighSurrogate(c)){
+                p++;
+                token=c>=0xe000&&c<=0xe003?4+c-0xe000:bmpVocab[c];
+            }
+            else {int cp=text.codePointAt(p);p+=Character.charCount(cp);token=cp>=0xe000&&cp<=0xe003?4+cp-0xe000:vocab.getOrDefault(text.substring(start,p),0);}
+            out.add(token,start,p);
         }
-        return new Encoded(ids,starts,ends);
+        return out.build();
     }
 }
 DEDEDE_SOURCE_EOF
@@ -4674,7 +4785,8 @@ public class MainActivity extends AppCompatActivity {
             addRule("(大概|大约)((?:有|是|持续了|持续|需要|花了|花费了|耗时|等了)?[ 　]*" + redundantQuantity + "(?:出头)?[ 　]*)(左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
             addRule("(?<!不)(超过|高于|高过|高达|多达)([ 　]*(?:[0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千万亿]+)[ 　]*(?:元|人|名|个|岁|天|年|米|公里|千克|公斤|吨|次|台|辆|本|%|％)?[ 　]*)(以上)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
             addRule("(?<!不)(低于|少于|不足)([ 　]*(?:[0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千万亿]+)[ 　]*(?:元|人|名|个|岁|天|年|米|公里|千克|公斤|吨|次|台|辆|本|%|％)?[ 　]*)(以下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
-            addRule("(截至|截止到)([^，,。．.；;！？!?：:、\\n]{1,15}?)(为止)", new String[][]{{null, ""}});
+            addRule("(截至到)([^，,。．.；;！？!?：:、\\n]{1,15}?)(为止)", new String[][]{{"截至", "", "重复啰嗦"}});
+            addRule("(截至|截止到)([^，,。．.；;！？!?：:、\\n]{1,15}?)(为止)", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(互相|相互)( *)(厮打|角逐|探讨|商榷)", new String[][]{{"", null}});
             addRule("(第一|最佳|首要)( *)(首选)", new String[][]{{"", null}});
             addRule("(无时无刻)([ 　]*)(都)(?![ 　]*(?:不|没|未|无|别))", new String[][]{{null, "不"}});
@@ -4683,7 +4795,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(约|大约|大概|将近|接近)([ 　]*[0-9一二两三四五六七八九十百千万亿两零〇]+[ 　]*)(多|余|来)(?=[个人名位只条头匹辆部台口尾座把本次场局件项张岁年月日天小时分钟秒米公里斤公斤千克克吨亩公顷元万元亿元%％度])", new String[][]{{"", null}});
             addRule("(自由[、，, 　]+平等[、，, 　]+公正)([、，, 　]+)(法制)(?=[ 　]*(?:$|[、，,。；;！？!?：:\\r\\n”’」』）)》】\"']))", new String[][]{{null, "法治"}});
             addRule("(大概|大约|约)([ 　]*(?:是|有)?[ 　]*)(近|接近|将近)(?=[ 　]*[0-9一二两三四五六七八九十百千万亿两零〇])", new String[][]{{null, "", "重复啰嗦"}});
-            addRule("(约莫|约|将近|差不多|(?<!附)近)([ 　]*[0-9零〇一二两三四五六七八九十百千万亿]+(?:\\.[0-9]+)?[ 　]*(?:亿元|万元|亿|万|千|平方公里|平方米|立方米|公里|千米|厘米|毫米|千克|公斤|小时|分钟|个人|个月|岁|元|人|名|位|个|天|年|月|日|米|吨|斤|克|次|台|辆|本|件|层|楼|%|％)?(?:出头)?[ 　]*)(左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(约莫|约|将近|差不多|(?<![附将接最靠逼临])近)([ 　]*[0-9零〇一二两三四五六七八九十百千万亿]+(?:\\.[0-9]+)?[ 　]*(?:亿元|万元|亿|万|千|平方公里|平方米|立方米|公里|千米|厘米|毫米|千克|公斤|小时|分钟|个人|个月|岁|元|人|名|位|个|天|年|月|日|米|吨|斤|克|次|台|辆|本|件|层|楼|%|％)?(?:出头)?[ 　]*)(左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(不少于|不低于)([^，,。；;！？!?：:\n]{0,12}?[0-9一二两三四五六七八九十百千万亿两]+[^，,。；;！？!?：:\n]{0,8}?)(以上)(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(不超过|不高于|至多|不得超过|不能超过|不要超过|不得高于|不能高于|不要高于)((?:[^，,。；;！？!?：:\n]{0,12}?[0-9一二两三四五六七八九十百千万亿两]+[^，,。；;！？!?：:\n]{0,8}?(?=(?:以内|以下)(?=[，,。；;！？!?：:\n]|$))|[ 　]*[0-9０-９零〇一二两三四五六七八九十百千万亿]+(?:[.．点][0-9０-９零〇一二两三四五六七八九十]+)?(?:多|余|来)?[ 　]*(?:(?:个字|个词|亿元|万元|万美元|美元|人民币|平方千米|平方公里|平方米|平方厘米|立方米|立方厘米|千米|公里|厘米|毫米|微米|纳米|千克|公斤|毫克|微克|毫升|小时|分钟|个人|个月|百分点|摄氏度|字节|千瓦时|千瓦|兆瓦|毫秒|公顷|英里|海里|公斤力|公里每小时|千米每小时|米每秒|亿|万|千|字|词|页|篇|章|段|行|句|个|人|名|位|岁|元|角|分|天|年|月|日|周|星期|米|吨|斤|克|次|台|辆|本|件|项|层|楼|只|条|头|匹|部|口|尾|座|把|场|局|张|套|家|户|间|间房|颗|枚|粒|根|支|份|箱|瓶|杯|秒|度|升|亩|例|起|点|时|%|％|km/h|m/s|kg|mg|g|km|cm|mm|mL|ml|L|GB|MB|KB|℃)[ 　]*)?(?:[0-9０-９零〇一二两三四五六七八九十百千万亿]+(?:[.．点][0-9０-９零〇一二两三四五六七八九十]+)?(?:多|余|来)?[ 　]*(?:个字|个词|亿元|万元|万美元|美元|人民币|平方千米|平方公里|平方米|平方厘米|立方米|立方厘米|千米|公里|厘米|毫米|微米|纳米|千克|公斤|毫克|微克|毫升|小时|分钟|个人|个月|百分点|摄氏度|字节|千瓦时|千瓦|兆瓦|毫秒|公顷|英里|海里|公斤力|公里每小时|千米每小时|米每秒|亿|万|千|字|词|页|篇|章|段|行|句|个|人|名|位|岁|元|角|分|天|年|月|日|周|星期|米|吨|斤|克|次|台|辆|本|件|项|层|楼|只|条|头|匹|部|口|尾|座|把|场|局|张|套|家|户|间|间房|颗|枚|粒|根|支|份|箱|瓶|杯|秒|度|升|亩|例|起|点|时|%|％|km/h|m/s|kg|mg|g|km|cm|mm|mL|ml|L|GB|MB|KB|℃)[ 　]*)?(?=(?:左右|上下)(?=$|[的，,。；;！？!?：:\\n]))))(以内|以下|左右|上下)", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(来源)([ 　]*(?:主要|只能|均|都|全部|大多|一般|往往|通常)?[ 　]*)(来自于?|源自于?)", new String[][]{{null, "是", "重复啰嗦"}});
@@ -4691,8 +4803,8 @@ public class MainActivity extends AppCompatActivity {
             addRule("(高达)([ 　]*(?:[0-9]+(?:\\.[0-9]+)?|[一二两三四五六七八九十百千万亿两数几]+)(?:多|余|来)?[ 　]*(?:元|万元|亿元|人|名|位|个|件|项|例|起|次|家|户|吨|千克|公斤|克|米|公里|平方米|平方公里|亩|公顷|年|月|天|小时|分钟|秒|%|％))([ 　]*(?:之巨|之多))(?=[，,。；;！？!?：:\n]|$)", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(基于)([^，,。；;！？!?：:\\n]{1,40}?)(的?基础上)", new String[][]{{"在", null, "重复啰嗦"}});
             addRule("(归咎于)([^，,。；;！？!?：:\\n]{1,24}?)(的原因)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{null, "", "重复啰嗦"}});
-            addRule("(最高|最低|最多|最少)((?:有|是|为|达到)?[ 　]*[0-9零〇一二两三四五六七八九十百千万亿]+(?:\\.[0-9]+)?[ 　]*(?:亿元|万元|亿|万|千|平方公里|平方米|立方米|公里|千米|厘米|毫米|千克|公斤|小时|分钟|个人|岁|元|人|名|位|个|天|年|月|日|米|吨|斤|克|次|台|辆|本|件|层|楼|%|％)?[ 　]*)(以上|以下|左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, ""}});
-            addRule("(至少|起码|最少)([ \\u3000]*(?:有|需要|达到|要|为|是)?[ \\u3000]*" + redundantQuantity + ")(以上)(?=$|[的，,。；;！？!?：:、\\n])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(最高|最低|最多|最少)((?:有|是|为|达到)?[ 　]*[0-9零〇一二两三四五六七八九十百千万亿]+(?:\\.[0-9]+)?[ 　]*(?:亿元|万元|亿|万|千|平方公里|平方米|立方米|公里|千米|厘米|毫米|千克|公斤|小时|分钟|个人|岁|元|人|名|位|个|天|年|月|日|米|吨|斤|克|次|台|辆|本|件|层|楼|%|％)?[ 　]*)(以上|以下|左右|上下)(?=$|[的，,。；;！？!?：:\\n])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(至少|起码)([ \\u3000]*(?:有|需要|达到|要|为|是)?[ \\u3000]*" + redundantQuantity + ")(以上)(?=$|[的，,。；;！？!?：:、\\n])", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(至少|起码|不低于|不少于)([ \\u3000]*)(≥)(?=[ \\u3000]*[0-9零〇一二两三四五六七八九十百千万亿])", new String[][]{{"", null, "下界表达重复"}});
             addRule("(至多|不高于|不超过)([ \\u3000]*)(≤)(?=[ \\u3000]*[0-9零〇一二两三四五六七八九十百千万亿])", new String[][]{{"", null, "上界表达重复"}});
             addRule("(忍俊不禁)()([的地得]?[ 　]*(?:笑出了声音|笑出了声|笑出声音|笑出声来|笑出声|笑得前仰后合|笑得合不拢嘴|笑得直不起腰|笑得停不下来|笑到前仰后合|笑到直不起腰|笑了起来|笑起来|笑了笑|笑个不停|笑不停|发笑起来|发笑了|发笑|笑了|笑着|笑)[ 　]*)(?=[，,。；;！？!?：:、…\n]|$)", new String[][]{{null, "", "语义重复"}});
@@ -4718,7 +4830,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("((?:独自|单独|自己)一人? *)()(孑然一身)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{null, "", "语义重复"}, {"", null, "语义重复"}});
             addRule("(各位|诸位|全体|所有)([ \\u3000]*(?:来宾|嘉宾|领导|老师|同学|朋友|专家|代表|家长|观众|员工|职工|学生))(们)", new String[][]{{null, "", "语义重复"}});
             addRule("(我的|我们的|自己的)([ \\u3000]*)(拙见|拙作|拙笔|寒舍|犬子|家父|家母|家兄|舍弟)", new String[][]{{"", null, "成分冗余"}});
-            addRule("(超过|高于|多于|大于|(?<!附)近)([ \\u3000]*[0-9零〇一二两三四五六七八九十百千万亿]+[ \\u3000]*)(多|余|来)(?=[个人名位只条头辆部台口把本次场件张岁年月日天米斤克吨元])", new String[][]{{null, "", "重复啰嗦"}});
+            addRule("(超过|高于|多于|大于|(?<![附将接最靠逼临])近)([ \\u3000]*[0-9零〇一二两三四五六七八九十百千万亿]+[ \\u3000]*)(多|余|来)(?=[个人名位只条头辆部台口把本次场件张岁年月日天米斤克吨元])", new String[][]{{null, "", "重复啰嗦"}});
             addRule("(?<![目有标打之似真])(的)([ \\u3000]*)(的)(?!确|喀|哥|姐|士)", new String[][]{{null, "", ""}});
             addRule("(出于[^，,。；;！？!?：:\\n]{1,15}?)()(的原因)(?=的决定)", new String[][]{{null, "", "语义重复"}});
 
@@ -5008,6 +5120,16 @@ public class MainActivity extends AppCompatActivity {
             // “渡过/度过”宾语搭配：时间用“度过”，难关/危机用“渡过”。
             addRule("(渡过)((?:了)?[ 　]*(?:[一二三四五六七八九十百千万两几多]?[个段次年天月周日]?[的美好愉快漫长幸福痛苦难忘快乐平淡充实短暂]{0,6}))(童年|少年|青年|晚年|余生|一生|岁月|时光|时间|日子|假期|暑假|寒假|周末|佳节|节日|春节|中秋|国庆|生日|夜晚|良宵|春秋|光阴)", new String[][]{{"度过", null, "搭配不当"}});
             addRule("(度过)((?:了)?[ 　]*(?:这|那|一|两|几|多|各)?[个道场次]?)(难关|危机|劫难|险关)", new String[][]{{"渡过", null, "搭配不当"}});
+            // ==========================================
+            // 7. 扩展语法：保留明确常见的语病；收紧存在语义歧义的触发条件。
+            addRule("(本着|秉承|秉持)([^，,。；;！？!?：:\\n]{1,20}?)(的?原则下|的?宗旨下)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"在", null, "句式杂糅"}});
+            addRule("(?<=是)(因为|由于)([^，,。；;！？!?：:\\n]{2,24}?)(所致)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"", null, "句式杂糅"}});
+            addRule("(对于|关于)([^，,。；;！？!?：:\\n在]{1,20}?)(方面上)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"在", "方面", "句式杂糅"}});
+            addRule("(据)([^，,。；;！？!?：:说称\\n]{1,20}?(?:介绍|透露|报道|了解|反映|统计))(说)(?=[，,：:\\n])", new String[][]{{null, "", "句式杂糅"}});
+            addRule("(严禁|禁止|严厉禁止)([ 　]*)(不要|不得|不可|切勿)(?=[ 　]*(?:擅自|私自|违规|违法|吸烟|酒驾|闯入|攀爬|翻越|乱扔|倾倒|燃放|泄露))", new String[][]{{null, "", "否定失当"}});
+            addRule("(培养)([ 　]*(?:了|过)[ 　]*(?:(?:自己|我们|他们|学生|员工|团队|教师)的)?(?:学习|工作|技术|业务|管理|教学|科研|写作|表达|阅读)?[ 　]*)(水平)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"提高", null, "搭配不当：“水平”应搭配“提高”"}});
+            addRule("(开展)([ 　]*(?:了|过)?[ 　]*(?:(?:一次|一场|多次|重要|年度|专题|全体|紧急)[ 　]*){0,2})(会议)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"召开", null, "搭配不当：“会议”应搭配“召开”"}});
+            addRule("(?<![^。！？!?；;：:，,\\n])(我|我们|本人|晚辈)([ 　]*(?:一定|必定|将|会|定当|定会)?[ 　]*)(莅临)(?=[ 　]*(?:指导|参加|出席|现场|贵|参观))", new String[][]{{null, "前往", "敬谦辞误用：“莅临”为敬辞，不能用于己方"}});
             quantRules.put('牛', new QuantifierRule("头", "头")); quantRules.put('马', new QuantifierRule("匹", "匹")); quantRules.put('狗', new QuantifierRule("只", "只条")); quantRules.put('猫', new QuantifierRule("只", "只")); quantRules.put('猪', new QuantifierRule("头", "头口只")); quantRules.put('羊', new QuantifierRule("只", "只头")); quantRules.put('鸡', new QuantifierRule("只", "只")); quantRules.put('鸭', new QuantifierRule("只", "只")); quantRules.put('鹅', new QuantifierRule("只", "只")); quantRules.put('鸟', new QuantifierRule("只", "只")); quantRules.put('鱼', new QuantifierRule("条", "条尾")); quantRules.put('门', new QuantifierRule("扇", "扇部")); quantRules.put('车', new QuantifierRule("辆", "辆部台座个"));
             indexGrammarRules();
         } catch (Throwable error) { rulesAttempted=false;gramRules.clear();quantRules.clear();protectedTargetPatterns.clear();throw new IllegalStateException("语法规则加载失败",error); }
@@ -5090,9 +5212,21 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         boolean[] protectedPositions(String text) {
-            boolean[] positions = new boolean[text.length()];
-            for (String word : protectedWords) for (int at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1))
-                Arrays.fill(positions, at, at + word.length(), true);
+            int len = text.length();
+            boolean[] positions = new boolean[len];
+            if (protectedWords.length == 0 || len == 0) return positions;
+            for (int p = 0; p < len; p++) {
+                int node = roots[text.charAt(p)];
+                if (node == 0) continue;
+                int longestEnd = 0;
+                for (int end = p + 1; node != 0; end++) {
+                    int entry = terminal[node] - 1;
+                    if (entry >= 0 && customs[entry]) longestEnd = end;
+                    if (end == len) break;
+                    node = child(node, text.charAt(end));
+                }
+                if (longestEnd > 0) Arrays.fill(positions, p, longestEnd, true);
+            }
             return positions;
         }
         public TypoMatch find(String text, int index) { return find(text, index, null); }
@@ -5299,12 +5433,12 @@ public class MainActivity extends AppCompatActivity {
         private final android.graphics.Path wavePath = new android.graphics.Path();
         private float cachedWidth = -1f, textWidth = -1f;
         WavyUnderlineSpan(int color) { this.color = color; wavePaint.setColor(color); wavePaint.setStyle(android.graphics.Paint.Style.STROKE); wavePaint.setStrokeWidth(3.5f); }
-        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) { textWidth = paint.measureText(text, start, end); return (int) textWidth; }
+        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) { textWidth = paint.measureText(text, start, end); return Math.round(textWidth); }
         @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, android.graphics.Paint paint) {
             canvas.drawText(text, start, end, x, y, paint);
             float width = textWidth > 0 ? textWidth : paint.measureText(text, start, end);
             if (cachedWidth != width) {
-                cachedWidth = width; wavePath.reset(); float waveLength = 12f, amplitude = 2.5f, currentY = paint.getFontMetrics().descent + 3; wavePath.moveTo(0, currentY);
+                cachedWidth = width; wavePath.reset(); float waveLength = 12f, amplitude = 2.5f, currentY = paint.descent() + 3; wavePath.moveTo(0, currentY);
                 for (float i = 0; i < width; i += waveLength) {
                     float next = Math.min(i + waveLength, width); wavePath.quadTo(i + waveLength / 4, currentY - amplitude, i + waveLength / 2, currentY); wavePath.quadTo(i + waveLength * 3 / 4, currentY + amplitude, next, currentY);
                 }
@@ -5316,7 +5450,7 @@ public class MainActivity extends AppCompatActivity {
     public static class ColoredStrikethroughSpan extends android.text.style.ReplacementSpan {
         public final int textColor, lineColor; private float cachedWidth = -1f;
         ColoredStrikethroughSpan(int textColor, int lineColor) { this.textColor = textColor; this.lineColor = lineColor; }
-        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) { cachedWidth = paint.measureText(text, start, end); return (int) cachedWidth; }
+        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) { cachedWidth = paint.measureText(text, start, end); return Math.round(cachedWidth); }
         @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, android.graphics.Paint paint) {
             int oldColor = paint.getColor(); float oldStroke = paint.getStrokeWidth(); android.graphics.Paint.Style oldStyle = paint.getStyle();
             paint.setColor(textColor); canvas.drawText(text, start, end, x, y, paint);
@@ -5463,7 +5597,7 @@ public class MainActivity extends AppCompatActivity {
                 if(c instanceof MainActivity) ((MainActivity)c).navigateCorrectionOffset((TextView)view,target);
                 else jumpAndFlash((TextView)view,target,null);
             }
-            @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0)); }
+            @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
         };
     }
 
@@ -5535,7 +5669,7 @@ public class MainActivity extends AppCompatActivity {
                     if (target >= 0) navigateCorrectionOffset(textView, target);
                 }
                 @Override public void updateDrawState(TextPaint paint) {
-                    paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+                    paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM);
                 }
             };
             text.setSpan(dynamic, markerStart, markerEnd, flags);
@@ -6228,6 +6362,7 @@ public class MainActivity extends AppCompatActivity {
         private final List<Entry> entries=new ArrayList<>();
         PausedReviewJournal snapshot(){PausedReviewJournal j=new PausedReviewJournal();j.source=source;j.entries.addAll(entries);return j;}
         private static String key(int at,TextBlock b){return at+"\u0000"+b.original+"\u0000"+b.modelCorrected+"\u0000"+b.type+"\u0000"+b.exp+"\u0000"+b.restoreGroup;}
+        boolean hasEntries(){return !entries.isEmpty();}
         void clear(){source=null;entries.clear();}
         // The untouched prefix or suffix must include local context; the newly
         // computed correction must still match exactly. Never replay by number alone.
@@ -8265,7 +8400,7 @@ public class MainActivity extends AppCompatActivity {
                 if (actualChange && count > 2 && !isRestoringHistory && !isCleanDialogOpen) {
                     String chunk = s.subSequence(start, start + count).toString();
                     if (hasSymbolBurst(chunk)) AppExecutors.MAIN.post(() -> checkAndPromptCleanup(MainActivity.this, inputText.getText().toString(), cleaned -> {
-                        if (!cleaned.equals(inputText.getText().toString())) { invalidateDisplayedResultForInputChange(cleaned); boolean old = isRestoringHistory; isRestoringHistory = true; inputText.setText(cleaned); inputText.setSelection(cleaned.length()); DraftSync.publish(sp, cleaned); isRestoringHistory = old; }
+                        if (!cleaned.equals(inputText.getText().toString())) { invalidateDisplayedResultForInputChange(cleaned); boolean old = isRestoringHistory; isRestoringHistory = true; try { inputText.setText(cleaned); inputText.setSelection(cleaned.length()); DraftSync.publish(sp, cleaned); } finally { isRestoringHistory = old; } }
                     }));
                 }
             }
@@ -8986,7 +9121,8 @@ public class MainActivity extends AppCompatActivity {
                 SpannableStringBuilder liveErrors = new SpannableStringBuilder(), liveBody = new SpannableStringBuilder();
                 List<LiveMarker> liveMarkers = new ArrayList<>();
                 Map<TextBlock, Integer> offsets = new java.util.IdentityHashMap<>();
-                int[] processed = {0}, liveErrorCount = {0}, docIndex = {1}, liveChars = {0};
+                int[] processed = {0}, liveErrorCount = {0}, docIndex = {1}, liveChars = {0}, previewMaxReview = {0};
+                final List<List<TextBlock>> incrementalSnapshot = new ArrayList<>();
                 boolean multiDocument = text.contains("---------------------------------");
                 boolean[] markerPending = {multiDocument}, truncated = {false};
                 CorrectionCore.Result result = CorrectionCore.run(text, fastMode, temperature, thresholdDe, thresholdDi, thresholdDe3, thresholdZuo, thresholdZuo4, new CorrectionCore.Listener() {
@@ -8996,9 +9132,27 @@ public class MainActivity extends AppCompatActivity {
                     @Override public void onProgress(int current, int total, List<List<TextBlock>> completed, int errors, long elapsed) {
                         // The final result is rendered immediately after run() returns.
                         if (current == total || !previewPending.compareAndSet(false,true)) return;
-                        // Display the same reviewed decisions as the final merge, without mutating engine rows.
-                        final List<List<TextBlock>> reviewSnapshot=copyReviewRows(completed);
-                        previewJournal.apply(text,reviewSnapshot);
+                        final List<List<TextBlock>> reviewSnapshot;
+                        if (previewJournal.hasEntries()) {
+                            // Replay only on fresh engine copies: previously assigned preview IDs must not
+                            // survive into the next replay or collide with newly completed corrections.
+                            reviewSnapshot = copyReviewRows(completed);
+                            previewJournal.apply(text, reviewSnapshot);
+                        } else {
+                            // Normal correction keeps the incremental fast path.
+                            int prevSize = incrementalSnapshot.size();
+                            for (int idx = prevSize; idx < completed.size(); idx++) {
+                                List<TextBlock> copy = new ArrayList<>(completed.get(idx).size());
+                                for (TextBlock block : completed.get(idx)) {
+                                    TextBlock next = copyReviewBlock(block);
+                                    if (next.isMutable && next.reviewNumber <= 0) next.reviewNumber = ++previewMaxReview[0];
+                                    else previewMaxReview[0] = Math.max(previewMaxReview[0], next.reviewNumber);
+                                    copy.add(next);
+                                }
+                                incrementalSnapshot.add(copy);
+                            }
+                            reviewSnapshot = new ArrayList<>(incrementalSnapshot);
+                        }
                         while (processed[0] < reviewSnapshot.size()) {
                             List<TextBlock> sentence = reviewSnapshot.get(processed[0]++); offsets.clear();
                             if (!truncated[0]) for (TextBlock block : sentence) {
@@ -9276,20 +9430,24 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private static final android.graphics.Typeface TYPEFACE_REGULAR = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL);
+    private static final android.graphics.Typeface TYPEFACE_MEDIUM = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
+
     private void renderFinalBlocks() {
         currentClauseLinks.clear(); lastRenderedBodyStart = lastRenderedErrorsStart = lastRenderedErrorsEnd = -1;
         int currentErrors = 0, pendingTypos = 0, reviewedCount=0, maxReviewNumber=0;
         for(List<TextBlock> sentence:allSentencesBlocks)for(TextBlock block:sentence)maxReviewNumber=Math.max(maxReviewNumber,block.reviewNumber);
         for(List<TextBlock> sentence:allSentencesBlocks)for(TextBlock block:sentence){
-            if(isActiveCorrection(block)&&block.reviewNumber<=0)block.reviewNumber=++maxReviewNumber;
+            boolean active = isActiveCorrection(block);
+            if(active){
+                if(block.reviewNumber<=0)block.reviewNumber=++maxReviewNumber;
+                currentErrors++;
+                if (TermMatcher.SUSPECTED_TYPO.equals(block.exp) && block.current.equals(block.original)) pendingTypos++;
+            }
             if(block.reviewed||(block.reviewNumber>0&&block.userModified&&block.current.equals(block.original)))reviewedCount++;
         }
-        for (List<TextBlock> sentence : allSentencesBlocks) for (TextBlock block : sentence) if (isActiveCorrection(block)) {
-            currentErrors++;
-            if (TermMatcher.SUSPECTED_TYPO.equals(block.exp) && block.current.equals(block.original)) pendingTypos++;
-        }
         resolveJumpHintForFreshResult(currentErrors);
-        Map<TextBlock, Integer> relativeOffsets = new HashMap<>(); Map<TextBlock, TargetSpan> editorTargets = new HashMap<>();
+        Map<TextBlock, Integer> relativeOffsets = new java.util.IdentityHashMap<>(); Map<TextBlock, TargetSpan> editorTargets = new java.util.IdentityHashMap<>();
         java.util.Map<TargetSpan,Integer> deletionAnchors = new java.util.IdentityHashMap<>();
         SpannableStringBuilder fullMain = new SpannableStringBuilder(), fullEditor = new SpannableStringBuilder();
         boolean multiDocument = false; outer: for (List<TextBlock> sentence : allSentencesBlocks) for (TextBlock block : sentence) if (block.current.contains("---------------------------------")) { multiDocument = true; break outer; }
@@ -9338,7 +9496,7 @@ public class MainActivity extends AppCompatActivity {
                     JumpSpan jump = new JumpSpan() {
                         @Override public int getTargetOffset(Spanned text) { for (TextBlock block : group) { Integer offset = relativeOffsets.get(block); if (offset != null && isActiveCorrection(block)) return baseOffset[0] + offset; } return -1; }
                         @Override public void onClick(View view) { navigateCorrectionOffset((TextView) view, getTargetOffset((Spanned) ((TextView) view).getText())); }
-                        @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0)); }
+                        @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     main.setSpan(jump, markerStart, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     for (TextBlock block : group) {
@@ -9355,7 +9513,7 @@ public class MainActivity extends AppCompatActivity {
                             return -1;
                         }
                         @Override public void onClick(View view) { TextView textView = (TextView) view; int target = getTargetOffset((Spanned) textView.getText()); if (target >= 0) navigateCorrectionOffset(textView, target); }
-                        @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0)); }
+                        @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     editor.setSpan(editorJump, editorMarkerStart, editorMarkerEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     for (TextBlock block : group) {
@@ -9416,7 +9574,7 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onClick(View view) { showEditDialog(block); }
             @Override public void updateDrawState(TextPaint paint) {
                 paint.setUnderlineText(true);
-                paint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL));
+                paint.setTypeface(TYPEFACE_REGULAR);
                 if (isActiveCorrection(block)) paint.setColor(block.userModified && !block.current.equals(block.original) ? 0xFF4CAF50 : 0xFFE53935);
                 else paint.setColor(block.reviewed && !block.current.equals(block.original) ? 0xFF4CAF50 : 0xFF2196F3);
             }
@@ -9535,8 +9693,10 @@ public final class ModelEngine implements FiveCharInference.Engine {
     public static final String NAME="PTE INT8 PC", EXT=".pte";
     private final Module module;
     private final CachedInferenceEngine cached;
+    private ByteBuffer maskBuffer;
     private ModelEngine(String path){
-        module=Module.load(path,Module.LOAD_MODE_MMAP,4);
+        int threads=Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()));
+        module=Module.load(path,Module.LOAD_MODE_MMAP,threads);
         cached=new CachedInferenceEngine(new FiveCharInference.Engine(){
             public float[] forward(long[] ids,boolean[] mask){return forwardUncached(ids,mask);}
             public void close(){module.close();}
@@ -9546,14 +9706,20 @@ public final class ModelEngine implements FiveCharInference.Engine {
     // The byte[] Tensor overload is INT8, not BOOL. JNI reads these virtual methods.
     private static final class BoolTensor extends Tensor {
         private final ByteBuffer data;
-        BoolTensor(boolean[] mask){super(new long[]{1,mask.length});data=ByteBuffer.allocateDirect(mask.length).order(ByteOrder.nativeOrder());for(boolean b:mask)data.put((byte)(b?1:0));data.rewind();}
+        BoolTensor(ByteBuffer slice,int length){super(new long[]{1,length});this.data=slice;}
         @Override public DType dtype(){return DType.BOOL;}
         @Override public Buffer getRawDataBuffer(){return data;}
     }
     @Override public float[] forward(long[] ids,boolean[] mask) throws Exception {return cached.forward(ids,mask);}
     private float[] forwardUncached(long[] ids,boolean[] mask){
         if(ids.length!=mask.length)throw new IllegalArgumentException("输入与 mask 长度不同");
-        EValue[] values=module.forward(EValue.from(Tensor.fromBlob(ids,new long[]{1,ids.length})),EValue.from(new BoolTensor(mask)));
+        if(maskBuffer==null||maskBuffer.capacity()<mask.length){
+            maskBuffer=ByteBuffer.allocateDirect(Math.max(mask.length,1248)).order(ByteOrder.nativeOrder());
+        }
+        maskBuffer.clear();
+        for(boolean b:mask)maskBuffer.put((byte)(b?1:0));
+        maskBuffer.flip();
+        EValue[] values=module.forward(EValue.from(Tensor.fromBlob(ids,new long[]{1,ids.length})),EValue.from(new BoolTensor(maskBuffer.slice(),mask.length)));
         if(values==null||values.length!=1||values[0]==null)throw new IllegalStateException("PTE 输出数量异常");
         Tensor t=values[0].toTensor();if(!Arrays.equals(t.shape(),new long[]{1,ids.length,5}))throw new IllegalStateException("PTE 输出形状异常："+Arrays.toString(t.shape()));
         return t.getDataAsFloatArray();
@@ -9631,7 +9797,8 @@ public final class ScreenStateStore {
                 stream.write(state.toString().getBytes(StandardCharsets.UTF_8));
                 stream.getFD().sync();
             }
-            if (!temporary.renameTo(target)) throw new IOException("无法保存界面恢复文件");
+            try { android.system.Os.rename(temporary.getAbsolutePath(), target.getAbsolutePath()); }
+            catch (Throwable ignored) { if (!temporary.renameTo(target)) throw new IOException("无法保存界面恢复文件"); }
         } finally {
             if (temporary.exists() && !temporary.delete()) temporary.deleteOnExit();
         }
@@ -9716,8 +9883,12 @@ final class SecureAsset {
             temporary.delete();
             return false;
         }
-        if (target.exists() && !target.delete()) { temporary.delete(); recordError("提交模型文件失败",new IOException("无法删除旧目标文件")); return false; }
-        if (!temporary.renameTo(target)) { temporary.delete(); recordError("提交模型文件失败",new IOException("无法重命名临时文件")); return false; }
+        try {
+            android.system.Os.rename(temporary.getAbsolutePath(), target.getAbsolutePath());
+        } catch (Throwable ignored) {
+            if (target.exists() && !target.delete()) { temporary.delete(); recordError("提交模型文件失败",new IOException("无法删除旧目标文件")); return false; }
+            if (!temporary.renameTo(target)) { temporary.delete(); recordError("提交模型文件失败",new IOException("无法重命名临时文件")); return false; }
+        }
         return true;
     }
 
@@ -9894,6 +10065,7 @@ import java.util.Set;
 
 public class SymbolCleanActivity extends Activity {
     public static MainActivity.TextCleanCallback callback;
+    private AlertDialog activeDialog;
     // The callback and its source share the same process and dialog lifetime.
     static String pendingText;
 
@@ -9982,7 +10154,8 @@ public class SymbolCleanActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(0xFF4CAF50);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(0xFF9E9E9E);
         });
-        dialog.setOnDismissListener(d -> finish());
+        activeDialog = dialog;
+        dialog.setOnDismissListener(d -> { activeDialog = null; if (!isFinishing()) finish(); });
         try {
             dialog.show();
         } catch (RuntimeException error) {
@@ -10010,6 +10183,20 @@ public class SymbolCleanActivity extends Activity {
         MainActivity.isCleanDialogOpen = false;
         super.finish();
         overridePendingTransition(0, 0);
+    }
+
+    @Override protected void onDestroy() {
+        if (activeDialog != null) {
+            // Destruction during a configuration change must not invoke finish() via the old dialog.
+            try { activeDialog.setOnDismissListener(null); if (activeDialog.isShowing()) activeDialog.dismiss(); } catch (Exception ignored) {}
+            activeDialog = null;
+        }
+        if (isFinishing()) {
+            pendingText = null;
+            callback = null;
+            MainActivity.isCleanDialogOpen = false;
+        }
+        super.onDestroy();
     }
 }
 DEDEDE_SOURCE_EOF
@@ -10790,7 +10977,7 @@ import java.util.*;
 
 final class PinyinRefiner {
   private static volatile long handle;
-  private static List<String> words = Collections.emptyList();
+  private static volatile Map<Character, String[]> wordBuckets = Collections.emptyMap();
   private static final int CACHE_LIMIT=4096, CACHE_BYTES=4*1024*1024;
   private static final class CacheKey {
     final long model; final String text; final byte[] editable; final int hash;
@@ -10800,20 +10987,27 @@ final class PinyinRefiner {
   }
   private static final class Entry {
     final char[] value;final int size;
-    Entry(CacheKey k,char[] v){value=v==null?null:v.clone();size=256+k.text.length()*2+k.editable.length+(v==null?0:2*v.length);}
+    Entry(CacheKey k,char[] v){value=v;size=256+k.text.length()*2+k.editable.length+(v==null?0:2*v.length);}
   }
   private static final LinkedHashMap<CacheKey,Entry> recent=new LinkedHashMap<>(32,.75f,true);
   private static int cachedBytes;
-  private static synchronized char[] cachedCorrect(long h,String text,byte[] editable){
-    CacheKey key=new CacheKey(h,text,editable);Entry entry=recent.get(key);
-    if(entry!=null)return entry.value==null?null:entry.value.clone();
+  private static char[] cachedCorrect(long h,String text,byte[] editable){
+    CacheKey key=new CacheKey(h,text,editable);
+    synchronized(recent){
+      Entry hit=recent.get(key);
+      if(hit!=null)return hit.value;
+    }
     char[] value=correct(h,text,editable);
     if(value!=null&&value.length!=text.length())throw new IllegalStateException("统计模型输出长度异常");
-    entry=new Entry(key,value);
-    while(!recent.isEmpty()&&(recent.size()>=CACHE_LIMIT||cachedBytes+entry.size>CACHE_BYTES)){
-      Iterator<Map.Entry<CacheKey,Entry>> it=recent.entrySet().iterator();cachedBytes-=it.next().getValue().size;it.remove();
+    Entry entry=new Entry(key,value);
+    synchronized(recent){
+      Entry existing=recent.get(key);
+      if(existing!=null)return existing.value;
+      while(!recent.isEmpty()&&(recent.size()>=CACHE_LIMIT||cachedBytes+entry.size>CACHE_BYTES)){
+        Iterator<Map.Entry<CacheKey,Entry>> it=recent.entrySet().iterator();cachedBytes-=it.next().getValue().size;it.remove();
+      }
+      if(entry.size<=CACHE_BYTES){recent.put(key,entry);cachedBytes+=entry.size;}
     }
-    if(entry.size<=CACHE_BYTES){recent.put(key,entry);cachedBytes+=entry.size;}
     return value;
   }
   private static void appendContext(StringBuilder target, String row) throws IOException {
@@ -10850,7 +11044,15 @@ final class PinyinRefiner {
           pinyin.getBytes(StandardCharsets.UTF_8), pairs.toString());
       if (h == 0)
         throw new IOException("拼音模型加载失败");
-      words = Collections.unmodifiableList(exact);
+      Map<Character, List<String>> grouped = new HashMap<>();
+      for (String w : exact) {
+        if (!w.isEmpty()) grouped.computeIfAbsent(w.charAt(0), k -> new ArrayList<>()).add(w);
+      }
+      Map<Character, String[]> buckets = new HashMap<>(grouped.size() * 2);
+      for (Map.Entry<Character, List<String>> e : grouped.entrySet()) {
+        buckets.put(e.getKey(), e.getValue().toArray(new String[0]));
+      }
+      wordBuckets = buckets;
       handle = h;
     }
     return handle;
@@ -10886,9 +11088,20 @@ final class PinyinRefiner {
     long h = handle;
     if (h == 0) h = engine(DededeApp.context());
     String text = buf.toString();
-    for (String w : words) {
-      for (int j = text.indexOf(w); j >= 0; j = text.indexOf(w, j + 1))
-        Arrays.fill(editable, j, j + w.length(), (byte) 0);
+    Map<Character, String[]> buckets = wordBuckets;
+    if (!buckets.isEmpty()) {
+      for (int j = 0; j < length; j++) {
+        String[] list = buckets.get(text.charAt(j));
+        if (list == null) continue;
+        for (String w : list) {
+          if (text.startsWith(w, j)) Arrays.fill(editable, j, j + w.length(), (byte) 0);
+        }
+      }
+      boolean stillEditable = false;
+      for (int j = 0; j < length; j++) {
+        if (editable[j] != 0) { stillEditable = true; break; }
+      }
+      if (!stillEditable) return blocks;
     }
     char[] edits = cachedCorrect(h, text, editable);
     if (edits == null)
@@ -11202,6 +11415,7 @@ struct Engine {
   std::vector<u32> blockedPairs;
   struct ContextVeto { std::vector<uint16_t> word; int offset; uint16_t target; };
   std::vector<ContextVeto> contextVetoes;
+  std::vector<int> vetoBegin, vetoEnd;
   void setProtection(const uint16_t* data, int count) {
     int i = 0;
     for (; i < count && data[i] != 1; i += 2) {
@@ -11220,10 +11434,26 @@ struct Engine {
       contextVetoes.push_back({std::vector<uint16_t>(data+i,data+i+len),offset,target});
       i += len;
     }
+    if (!contextVetoes.empty()) {
+      std::sort(contextVetoes.begin(), contextVetoes.end(),
+                [](const ContextVeto& a, const ContextVeto& b) { return a.target < b.target; });
+      vetoBegin.assign(65536, 0);
+      vetoEnd.assign(65536, 0);
+      for (int idx = 0; idx < int(contextVetoes.size());) {
+        uint16_t t = contextVetoes[idx].target;
+        int end = idx + 1;
+        while (end < int(contextVetoes.size()) && contextVetoes[end].target == t) ++end;
+        vetoBegin[t] = idx;
+        vetoEnd[t] = end;
+        idx = end;
+      }
+    }
   }
   bool contextBlocked(const uint16_t* original, int length, int pos, uint16_t target) const {
-    for (const auto& rule : contextVetoes) {
-      if (rule.target != target) continue;
+    if (vetoBegin.empty()) return false;
+    int begin = vetoBegin[target], end = vetoEnd[target];
+    for (int idx = begin; idx < end; ++idx) {
+      const auto& rule = contextVetoes[idx];
       int start = pos - rule.offset, len = int(rule.word.size());
       if (start >= 0 && start <= length-len &&
           std::equal(rule.word.begin(),rule.word.end(),original+start)) return true;
@@ -11410,10 +11640,11 @@ struct Engine {
   // score only the affected span. Once a candidate suffix is absent, all
   // longer histories containing it are absent, by prefix closure of the trie.
   void segment(const std::vector<int>& a, const std::vector<u8>& allow, int off,
-               std::vector<uint16_t>& out, bool slow, const uint16_t* original, int length) const {
+               std::vector<uint16_t>& out, bool slow, const uint16_t* original, int length,
+               std::vector<Path>& orig, std::vector<double>& origs) const {
     int n = a.size();
-    std::vector<Path> orig(n);
-    std::vector<double> origs(n);
+    orig.assign(n, Path{});
+    origs.resize(n);
     Path empty;
     for (int j = 0; j < n; j++) {
       push(orig[j], 1, a[j]);
@@ -11499,6 +11730,10 @@ struct Engine {
   // original run, including true beginning/end markers.
   void pass(const uint16_t* text, const u8* allow, int n,
             std::vector<uint16_t>& out, bool slow, const uint16_t* original) const {
+    std::vector<int> a;
+    std::vector<u8> mask;
+    std::vector<Path> orig;
+    std::vector<double> origs;
     for (int i = 0; i < n;) {
       if (!ids[text[i]]) {
         i++;
@@ -11511,8 +11746,8 @@ struct Engine {
             left = std::max(i, begin - (lm.order - 1)),
             right = std::min(end, limit + lm.order - 1);
         if (std::none_of(allow + begin, allow + limit, [](u8 v) { return v != 0; })) continue;
-        std::vector<int> a;
-        std::vector<u8> mask;
+        a.clear();
+        mask.clear();
         a.reserve(right - left + 2);
         mask.reserve(right - left + 2);
         a.push_back(bos);
@@ -11523,7 +11758,7 @@ struct Engine {
         }
         a.push_back(eos);
         mask.push_back(0);
-        segment(a, mask, left, out, slow, original, n);
+        segment(a, mask, left, out, slow, original, n, orig, origs);
       }
       i = end;
     }
