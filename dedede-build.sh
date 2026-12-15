@@ -4136,6 +4136,622 @@ final class CustomRuleFile {
 DEDEDE_SOURCE_EOF
 
 mkdir -p "app/src/main/java/com/app/dedede"
+cat > "app/src/main/java/com/app/dedede/SegmentedText.java" <<'DEDEDE_SOURCE_EOF'
+package com.app.dedede;
+
+import android.graphics.Canvas;
+import android.text.Layout;
+import android.text.Spanned;
+import android.text.StaticLayout;
+import android.text.TextDirectionHeuristics;
+import android.text.TextPaint;
+import android.text.style.ReplacementSpan;
+import android.util.LruCache;
+import android.widget.TextView;
+import java.util.Arrays;
+import java.util.Locale;
+
+/**
+ * All public offsets are UTF-16 offsets in the original, immutable-for-display
+ * document. Only the visible pieces own layouts. Scroll estimates are never
+ * used for line geometry, link hits, selection paths or the exported text.
+ */
+final class SegmentedText {
+    static final int THRESHOLD = 24000;
+    static final int PIECE = 2048;
+    static final int CACHE = 8;
+    private final LruCache<Integer, StaticLayout> cache = new LruCache<>(CACHE);
+    final CharSequence text;
+    private final TextPaint paint;
+    private final float extra, mult;
+    private final int width;
+    private final boolean rtl;
+    private final int[] starts, tops;
+    private final boolean[] exact;
+    private int measured;
+    private final Runnable heightChanged;
+
+    SegmentedText(TextView view, CharSequence source, int width, Runnable heightChanged) {
+        this.text = source;
+        this.width = width;
+        this.heightChanged = heightChanged;
+        paint = new TextPaint();
+        paint.set(view.getPaint());
+        paint.setColor(view.getCurrentTextColor());
+        if (view.getLinkTextColors() != null)
+            paint.linkColor = view.getLinkTextColors().getColorForState(view.getDrawableState(), paint.getColor());
+        paint.drawableState = view.getDrawableState();
+        extra = view.getLineSpacingExtra();
+        mult = view.getLineSpacingMultiplier();
+        rtl = view.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL;
+        // One linear pass for boundaries and approximate offscreen heights.
+        // No spans, HTML, layout objects or copies of offscreen paragraphs are built.
+        String plain = source.toString();
+        int[] positions = new int[8 + plain.length() / (PIECE / 2)];
+        int size = 0;
+        for (int p = 0; p < plain.length();) {
+            if (size == positions.length - 1) positions = Arrays.copyOf(positions, size * 2 + 2);
+            positions[size++] = p;
+            p = boundary(plain, source, p);
+        }
+        positions[size] = plain.length();
+        starts = Arrays.copyOf(positions, size + 1);
+        tops = new int[size + 1];
+        exact = new boolean[size];
+        final int cols = Math.max(2, (int)(width * 2f / Math.max(1f, paint.measureText("汉"))));
+        final int pitch = Math.max(1, view.getLineHeight());
+        for (int i = 0; i < size; i++) {
+            int lines = 0, used = 0;
+            for (int p = starts[i]; p < starts[i + 1]; p++) {
+                char ch = plain.charAt(p);
+                if (ch == '\n') { lines++; used = 0; continue; }
+                int cells = ch < 128 ? 1 : 2;
+                if (used + cells > cols) { lines++; used = 0; }
+                used += cells;
+            }
+            if (used > 0 || i == size - 1) lines++;
+            tops[i + 1] = tops[i] + Math.max(1, lines) * pitch;
+        }
+    }
+
+    boolean matches(TextView view, int w) {
+        return w == width && view.getTextSize() == paint.getTextSize()
+                && view.getTypeface() == paint.getTypeface()
+                && view.getLineSpacingExtra() == extra && view.getLineSpacingMultiplier() == mult
+                && view.getLetterSpacing() == paint.getLetterSpacing()
+                && view.getTextScaleX() == paint.getTextScaleX()
+                && view.getTextLocales().equals(paint.getTextLocales())
+                && rtl == (view.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
+    }
+
+    private static int boundary(String plain, CharSequence text, int begin) {
+        final int end = plain.length(), stop = Math.min(end, begin + PIECE);
+        if (stop == end) return end;
+        int cut = stop;
+        int floor = begin + PIECE / 2;
+        while (cut > floor && plain.charAt(cut - 1) != '\n') cut--;
+        if (cut == floor && plain.charAt(cut - 1) != '\n') {
+            cut = stop;
+            // A chapter with no newlines is still bounded. Use an ICU character
+            // boundary (including surrogate pairs, combining marks and ZWJ).
+            int low = Math.max(begin, stop - 128), high = Math.min(end, stop + 128);
+            if (Character.isLowSurrogate(plain.charAt(low))) low--;
+            android.icu.text.BreakIterator it = android.icu.text.BreakIterator.getCharacterInstance(Locale.ROOT);
+            it.setText(plain.substring(low, high));
+            int safe = it.preceding(stop - low + 1);
+            if (safe > 0) cut = low + safe;
+            else {
+                it.setText(plain);
+                int next = it.following(stop);
+                cut = next < 0 ? end : next;
+            }
+        }
+        // A ReplacementSpan must be measured as one unit. Normal metadata and
+        // clickable spans may cross pieces and always keep their global range.
+        if (text instanceof Spanned) {
+            Spanned sp = (Spanned)text;
+            while (cut < end) {
+                int before = cut;
+                for (ReplacementSpan s : sp.getSpans(cut, cut, ReplacementSpan.class)) {
+                    if (sp.getSpanStart(s) < cut) cut = Math.max(cut, sp.getSpanEnd(s));
+                }
+                if (before == cut) break;
+                if (cut < end && Character.isLowSurrogate(plain.charAt(cut))) cut++;
+                if (cut < end && plain.charAt(cut - 1) == '\r' && plain.charAt(cut) == '\n') cut++;
+            }
+        }
+        return cut;
+    }
+
+    int count() { return exact.length; }
+    int height() { return tops[count()]; }
+    int measuredCount() { return measured; }
+    int cachedCount() { return cache.size(); }
+    int start(int index) { return starts[index]; }
+    int top(int index) { return tops[index]; }
+
+    private int index(int[] table, int value) {
+        int lo = 0, hi = count();
+        while (lo + 1 < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (table[mid] <= value) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private StaticLayout page(int i) {
+        StaticLayout found = cache.get(i);
+        if (found != null) return found;
+        int a = starts[i], b = starts[i + 1];
+        CharSequence part = text.subSequence(a, b);
+        StaticLayout layout = StaticLayout.Builder.obtain(part, 0, part.length(), paint, width)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setTextDirection(rtl ? TextDirectionHeuristics.FIRSTSTRONG_RTL : TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                .setLineSpacing(extra, mult).setIncludePad(false).build();
+        cache.put(i, layout);
+        if (!exact[i]) {
+            int h = layout.getHeight();
+            if (i + 1 < count()) {
+                // The empty trailing line belongs to the next piece, except at EOF.
+                if (part.charAt(part.length() - 1) == '\n') h = layout.getLineTop(layout.getLineCount() - 1);
+                else h += Math.round(extra);
+            }
+            int delta = Math.max(1, h) - (tops[i + 1] - tops[i]);
+            exact[i] = true;
+            measured++;
+            if (delta != 0) {
+                for (int k = i + 1; k < tops.length; k++) tops[k] += delta;
+                heightChanged.run();
+            }
+        }
+        return layout;
+    }
+
+    // Resolve the two ends of the scrollbar plus the summary boundary up front.
+    void prime(int summaryEnd) {
+        page(0);
+        if (summaryEnd > 0 && summaryEnd < text.length()) page(index(starts, summaryEnd));
+        page(count() - 1);
+    }
+
+    TextLine target(int offset, int before) {
+        int i = index(starts, offset);
+        TextLine row = atOffset(offset);
+        int space = row.top() - tops[i];
+        while (i > 0 && space < before) {
+            page(--i);
+            space += tops[i+1] - tops[i];
+        }
+        return atOffset(offset);
+    }
+
+    TextLine atOffset(int position) {
+        int offset = Math.max(0, Math.min(text.length(), position));
+        int i = index(starts, offset);
+        StaticLayout l = page(i);
+        return new TextLine(l, starts[i], tops[i], l.getLineForOffset(offset - starts[i]));
+    }
+
+    TextLine atY(int y) {
+        int i = index(tops, y);
+        StaticLayout l = page(i);
+        while (i + 1 < count() && y >= tops[i + 1]) l = page(++i);
+        int line = l.getLineForVertical(Math.max(0, y - tops[i]));
+        return new TextLine(l, starts[i], tops[i], line);
+    }
+
+    // Entering an unmeasured piece from below must preserve the bottom edge
+    // of that piece. All later coordinates move by the same number of pixels.
+    int prepareScroll(int y, int oldY, int viewport) {
+        int first = index(tops, y);
+        int delta = 0;
+        if (oldY > y && oldY - y < viewport && oldY >= tops[first + 1] && !exact[first]) {
+            int bottom = tops[first + 1];
+            page(first);
+            delta = Math.max(tops[first] - y, tops[first + 1] - bottom);
+        }
+        for (int i = first; i < count() && tops[i] < y + delta + viewport; i++) page(i);
+        return delta;
+    }
+
+    // Overscan must not be the first operation to measure an earlier page:
+    // that would move all visible lines in the middle of drawing a frame.
+    int safeStart(int requested, int visible) {
+        int i = index(tops, visible);
+        while (i > 0 && tops[i] > requested && exact[i - 1]) i--;
+        return Math.max(requested, tops[i]);
+    }
+
+    void draw(Canvas canvas, int y1, int y2, TextView view) {
+        paint.setColor(view.getCurrentTextColor());
+        paint.drawableState = view.getDrawableState();
+        for (int i = index(tops, y1); i < count() && tops[i] < y2; i++) {
+            StaticLayout layout = page(i);
+            if (tops[i + 1] <= y1) continue;
+            int save = canvas.save();
+            try {
+                canvas.clipRect(0, Math.max(y1, tops[i]), width, Math.min(y2, tops[i + 1]));
+                canvas.translate(0, tops[i]);
+                layout.draw(canvas);
+            } finally { canvas.restoreToCount(save); }
+        }
+    }
+}
+
+// One interface for hit testing, precise target holes, scrolling and live preview
+// anchors on either a native editor/layout or a piece of the result.
+final class TextLine {
+    final Layout layout;
+    final int base, dy, line;
+    TextLine(Layout layout, int base, int dy, int line) {
+        this.layout = layout;
+        this.base = base;
+        this.dy = dy;
+        this.line = line;
+    }
+    static CharSequence text(TextView view) {
+        return view instanceof FlashTextView ? ((FlashTextView)view).document() : view.getText();
+    }
+    static SegmentedText book(TextView view) {
+        return view instanceof FlashTextView ? ((FlashTextView)view).segments : null;
+    }
+    static Layout nativeLayout(TextView view) {
+        Layout l = view.getLayout();
+        return l != null && l.getText().length() == text(view).length() ? l : null;
+    }
+    static TextLine target(TextView view, int offset, int before) {
+        SegmentedText b = book(view);
+        return b == null ? at(view, offset) : b.target(offset, before);
+    }
+    static TextLine at(TextView view, int offset) {
+        SegmentedText b = book(view);
+        if (b != null) return b.atOffset(offset);
+        Layout l = nativeLayout(view);
+        return l == null ? null : new TextLine(l, 0, 0, l.getLineForOffset(Math.max(0, Math.min(offset, l.getText().length()))));
+    }
+    static TextLine vertical(TextView view, int y) {
+        SegmentedText b = book(view);
+        if (b != null) return b.atY(y);
+        Layout l = nativeLayout(view);
+        return l == null ? null : new TextLine(l, 0, 0, l.getLineForVertical(Math.max(0, y)));
+    }
+    int top() { return dy + layout.getLineTop(line); }
+    int bottom() { return dy + layout.getLineBottom(line); }
+    int start() { return base + layout.getLineStart(line); }
+    int visibleEnd() { return base + layout.getLineVisibleEnd(line); }
+    int hit(float x) {
+        if (x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return -1;
+        return base + layout.getOffsetForHorizontal(line, x);
+    }
+}
+DEDEDE_SOURCE_EOF
+
+mkdir -p "app/src/main/java/com/app/dedede"
+cat > "app/src/main/java/com/app/dedede/FlashTextView.java" <<'DEDEDE_SOURCE_EOF'
+package com.app.dedede;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.Path;
+import android.graphics.Region;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.AttributeSet;
+import android.view.View;
+import androidx.appcompat.widget.AppCompatTextView;
+import java.util.ArrayList;
+
+// Draw the flash after View's normal background but before the text glyphs.
+// Neither the text nor its spans are modified; no layout is requested.
+interface LineFlashHost {
+    LineFlashLayer lineFlashLayer();
+}
+
+// Absolute deadlines prevent delayed UI callbacks from extending a flash.
+final class LineFlashTiming {
+    final long on, gap;
+    LineFlashTiming(int chars) {
+        on = chars >= 300000 ? 320L : chars >= 100000 ? 400L : 500L;
+        gap = chars >= 300000 ? 220L : chars >= 100000 ? 260L : 300L;
+    }
+    long secondStart() { return on + gap; }
+    long end() { return secondStart() + on; }
+    long visibleUntil(long age) {
+        if (age < 0 || age >= end()) return -1L;
+        if (age < on) return on;
+        return age >= secondStart() ? end() : -1L;
+    }
+}
+
+final class LineFlashDrawable extends ColorDrawable {
+    private final Path excluded;
+    private final long until;
+    LineFlashDrawable(Path excluded, long until) {
+        super(0x609E9E9E);
+        this.excluded = excluded;
+        this.until = until;
+    }
+    @Override public void draw(Canvas canvas) {
+        if (SystemClock.uptimeMillis() >= until) return;
+        if (excluded == null || excluded.isEmpty()) { super.draw(canvas); return; }
+        int save = canvas.save();
+        try {
+            if (Build.VERSION.SDK_INT >= 26) canvas.clipOutPath(excluded);
+            else canvas.clipPath(excluded, Region.Op.DIFFERENCE);
+            super.draw(canvas);
+        } finally { canvas.restoreToCount(save); }
+    }
+}
+
+final class LineFlashLayer {
+    private final ArrayList<ColorDrawable> active = new ArrayList<>(1);
+
+    void clear(View view) { if (!active.isEmpty()) { active.clear(); view.invalidate(); } }
+
+    void add(View view, ColorDrawable flash) {
+        if (!active.contains(flash)) active.add(flash);
+        view.invalidate(flash.getBounds());
+    }
+
+    void remove(View view, ColorDrawable flash) {
+        if (active.remove(flash)) {
+            Rect bounds = flash.getBounds();
+            if (!bounds.isEmpty()) view.invalidate(bounds);
+            else view.invalidate();
+        }
+    }
+
+    void draw(Canvas canvas) {
+        for (int i = 0; i < active.size(); i++) active.get(i).draw(canvas);
+    }
+}
+
+public class FlashTextView extends AppCompatTextView implements LineFlashHost {
+    private final LineFlashLayer flashes = new LineFlashLayer();
+    public FlashTextView(Context context) { super(context); }
+    public FlashTextView(Context context, AttributeSet attrs) { super(context, attrs); }
+    public FlashTextView(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+    }
+    @Override public LineFlashLayer lineFlashLayer() { return flashes; }
+    SegmentedText segments;
+    private CharSequence source;
+    private int summaryEnd;
+    private boolean sizing, pendingSize, adjusting;
+    private final TextViewport window = new TextViewport();
+    private final Runnable resize = () -> {
+        pendingSize = false;
+        if (segments != null && desiredHeight() != getHeight()) requestLayout();
+    };
+    private final Runnable changed = () -> {
+        if (!sizing && !pendingSize) { pendingSize = true; postOnAnimation(resize); }
+    };
+    private android.text.style.ClickableSpan pressed;
+    private float touchX, touchY;
+
+    CharSequence document() { return source == null ? getText() : source; }
+
+    // The caller transfers a completed snapshot. Never give that snapshot to
+    // TextView's full-document DynamicLayout while the segmented path is active.
+    void showDocument(CharSequence value) { showDocument(value, -1); }
+    void showDocument(CharSequence value, int body) {
+        removeCallbacks(resize);
+        pendingSize = false;
+        pendingY = -1;
+        pressed = null;
+        segments = null;
+        source = null;
+        window.reset();
+        flashes.clear(this);
+        android.view.accessibility.AccessibilityManager am =
+                (android.view.accessibility.AccessibilityManager)getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (value == null || value.length() < SegmentedText.THRESHOLD ||
+                (am != null && am.isTouchExplorationEnabled())) {
+            setText(value, value instanceof android.text.Spanned ? BufferType.SPANNABLE : BufferType.NORMAL);
+            return;
+        }
+        summaryEnd = body;
+        if (summaryEnd < 0 && value instanceof android.text.Spanned) {
+            android.text.Spanned sp = (android.text.Spanned)value;
+            for (MainActivity.IgnoredInCopySpan s : sp.getSpans(0, 0, MainActivity.IgnoredInCopySpan.class))
+                if (sp.getSpanStart(s) == 0) summaryEnd = Math.max(summaryEnd, sp.getSpanEnd(s));
+        }
+        setText("", BufferType.NORMAL);
+        source = value;
+        requestLayout();
+        invalidate();
+    }
+
+    private int desiredHeight() {
+        return getCompoundPaddingTop() + segments.height() + getCompoundPaddingBottom();
+    }
+    @Override protected void onMeasure(int ws, int hs) {
+        // The native control still owns compound padding, theme and short texts.
+        super.onMeasure(ws, hs);
+        if (source == null) return;
+        int width = getMeasuredWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+        if (width <= 0) { segments = null; return; }
+        sizing = true;
+        try {
+            if (segments == null || !segments.matches(this, width)) {
+                TextLine anchor = null;
+                android.widget.ScrollView parent = scrollParent();
+                int y = parent == null ? 0 : parent.getScrollY() - getCompoundPaddingTop();
+                if (segments != null && y > 0) anchor = segments.atY(y);
+                segments = new SegmentedText(this, source, width, changed);
+                segments.prime(summaryEnd);
+                window.reset();
+                flashes.clear(this);
+                if (anchor != null) {
+                    int target = segments.atOffset(anchor.start()).top() + getCompoundPaddingTop() + y - anchor.top();
+                    scrollAfterLayout(target);
+                }
+            }
+            setMeasuredDimension(getMeasuredWidth(), resolveSize(Math.max(getSuggestedMinimumHeight(), desiredHeight()), hs));
+        } finally { sizing = false; }
+    }
+
+    private android.widget.ScrollView scrollParent() {
+        return getParent() instanceof android.widget.ScrollView ? (android.widget.ScrollView)getParent() : null;
+    }
+    private int pendingY = -1;
+    private void scrollAfterLayout(int y) { pendingY = Math.max(0, y); }
+
+    @Override protected void onLayout(boolean change, int l, int t, int r, int b) {
+        super.onLayout(change, l, t, r, b);
+        int y = pendingY;
+        pendingY = -1;
+        if (y >= 0 && segments != null && scrollParent() != null) scrollParent().scrollTo(0, y);
+    }
+
+    void viewportChanged(int y, int oldY) {
+        if (segments == null || adjusting) return;
+        android.widget.ScrollView parent = scrollParent();
+        if (parent == null || parent.getHeight() <= 0) return;
+        int pad = getTotalPaddingTop();
+        int shift = segments.prepareScroll(y - pad, oldY - pad, parent.getHeight());
+        if (shift != 0) {
+            window.reset();
+            adjusting = true;
+            try { parent.scrollTo(0, y + shift); } finally { adjusting = false; }
+        }
+        // A hardware display list may outlive the parent's scroll event.
+        window.moved(this, parent.getScrollY(), parent.getHeight());
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        if (flashes != null) flashes.draw(canvas);
+        if (segments == null) { super.onDraw(canvas); return; }
+        int save = canvas.save();
+        try {
+            window.update(this);
+            int top = getTotalPaddingTop();
+            int visible = scrollParent() == null ? 0 : scrollParent().getScrollY();
+            int safe = segments.safeStart(window.from - top, visible - top);
+            window.from = safe == 0 ? 0 : top + safe;
+            canvas.translate(getTotalPaddingLeft(), top);
+            segments.draw(canvas, safe, window.to - top, this);
+        } finally { canvas.restoreToCount(save); }
+    }
+
+    @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo node) {
+        super.onInitializeAccessibilityNodeInfo(node);
+        if (source != null) {
+            TextLine row = TextLine.vertical(this, Math.max(0, window.from - getTotalPaddingTop()));
+            if (row != null) node.setText(row.layout.getText());
+        }
+    }
+
+    private android.text.style.ClickableSpan link(android.view.MotionEvent e) {
+        if (segments == null || !(source instanceof android.text.Spanned)) return null;
+        int y = (int)e.getY() - getTotalPaddingTop();
+        if (y < 0 || y >= segments.height()) return null;
+        TextLine line = segments.atY(y);
+        if (y < line.top() || y >= line.bottom()) return null;
+        float x = e.getX() - getTotalPaddingLeft();
+        int offset = line.hit(x);
+        if (offset < 0) return null;
+        android.text.Spanned sp = (android.text.Spanned)source;
+        android.text.style.ClickableSpan[] links = sp.getSpans(offset, offset, android.text.style.ClickableSpan.class);
+        for (android.text.style.ClickableSpan span : links) {
+            // getOffsetForHorizontal gives the nearest caret. Disambiguate the
+            // shared edge of adjacent links by the actual occupied glyph area.
+            int a = Math.max(line.start(), sp.getSpanStart(span));
+            int b = Math.min(line.visibleEnd(), sp.getSpanEnd(span));
+            if (b <= a) continue;
+            float left = line.layout.getPrimaryHorizontal(a - line.base);
+            float right = b == line.visibleEnd() ? line.layout.getLineRight(line.line)
+                    : line.layout.getPrimaryHorizontal(b - line.base);
+            if (x >= Math.min(left, right) && x < Math.max(left, right)) return span;
+        }
+        return null;
+    }
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+        if (source == null) return super.onTouchEvent(e);
+        switch (e.getActionMasked()) {
+            case android.view.MotionEvent.ACTION_DOWN:
+                touchX = e.getRawX(); touchY = e.getRawY(); pressed = link(e); break;
+            case android.view.MotionEvent.ACTION_MOVE:
+                int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (Math.abs(touchX - e.getRawX()) > slop || Math.abs(touchY - e.getRawY()) > slop) pressed = null;
+                break;
+            case android.view.MotionEvent.ACTION_UP:
+                android.text.style.ClickableSpan span = pressed;
+                pressed = null;
+                if (span != null && span == link(e)) span.onClick(this);
+                break;
+            case android.view.MotionEvent.ACTION_POINTER_DOWN:
+            case android.view.MotionEvent.ACTION_CANCEL:
+                pressed = null; break;
+        }
+        return true;
+    }
+}
+
+// Record a small overscan area on either side. Re-record when the parent
+// scrolls out of that area, even when Android reuses a hardware display list.
+final class TextViewport {
+    int from, to;
+    void reset() { from = to = 0; }
+    void moved(View child, int y, int height) {
+        if (y < from || y + height > to) child.invalidate();
+    }
+    void update(View child) {
+        View parent = child.getParent() instanceof View ? (View)child.getParent() : null;
+        int height = parent == null ? 0 : parent.getHeight();
+        if (height <= 0) height = Math.max(1, child.getResources().getDisplayMetrics().heightPixels);
+        int y = parent == null ? 0 : Math.max(0, parent.getScrollY() - child.getTop());
+        from = Math.max(0, y - height / 3);
+        to = y + height + height / 3;
+    }
+}
+DEDEDE_SOURCE_EOF
+
+cat > "app/src/main/java/com/app/dedede/FlashEditText.java" <<'DEDEDE_SOURCE_EOF'
+package com.app.dedede;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.util.AttributeSet;
+import androidx.appcompat.widget.AppCompatEditText;
+
+public class FlashEditText extends AppCompatEditText implements LineFlashHost {
+    private final LineFlashLayer flashes = new LineFlashLayer();
+    public FlashEditText(Context context) { super(context); }
+    public FlashEditText(Context context, AttributeSet attrs) { super(context, attrs); }
+    public FlashEditText(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+    }
+    @Override public LineFlashLayer lineFlashLayer() { return flashes; }
+    private final TextViewport window = new TextViewport();
+    void viewportChanged(int y, int height) {
+        if (length() >= SegmentedText.THRESHOLD) window.moved(this, y, height);
+    }
+    @Override protected void onDraw(Canvas canvas) {
+        if (length() < SegmentedText.THRESHOLD || !(getParent() instanceof android.widget.ScrollView)) {
+            if (flashes != null) flashes.draw(canvas);
+            super.onDraw(canvas);
+            return;
+        }
+        // Keep a single Editable for IME composition, cross-page selections,
+        // dynamic anchors and undo. Bound native DynamicLayout's drawing range.
+        window.update(this);
+        int save = canvas.save();
+        try {
+            canvas.clipRect(0, window.from, getWidth(), window.to);
+            flashes.draw(canvas);
+            super.onDraw(canvas);
+        } finally { canvas.restoreToCount(save); }
+    }
+}
+DEDEDE_SOURCE_EOF
+
 cat > "app/src/main/java/com/app/dedede/MainActivity.java" <<'DEDEDE_SOURCE_EOF'
 package com.app.dedede;
 import android.animation.Animator;
@@ -4302,7 +4918,7 @@ public class MainActivity extends AppCompatActivity {
         StringBuilder out=new StringBuilder();for(int i=0;error!=null&&i<6;i++,error=error.getCause()){if(i>0)out.append("\n原因：");out.append(error.getClass().getSimpleName()).append(": ").append(error.getMessage());}return out.toString();
     }
     private static void showModelError(String message) {
-        AppExecutors.MAIN.post(()->{MainActivity a=instance;if(a!=null&&!a.isDestroyed()&&!a.isFinishing()&&a.outputText!=null)a.outputText.setText(message);});
+        AppExecutors.MAIN.post(()->{MainActivity a=instance;if(a!=null&&!a.isDestroyed()&&!a.isFinishing()&&a.outputText!=null)a.outputText.showDocument(message);});
     }
 
     public static float parseFloatSafe(String value, float fallback) {
@@ -5368,6 +5984,8 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean isMutable, userModified;
         boolean reviewed; int reviewNumber;
+        // UI-only body offset. Deliberately excluded from history and inference.
+        int displayedStart = -1;
         float conf;
         int type;
         public TextBlock(String original, String current, boolean mutable, float confidence, int type) {
@@ -5757,7 +6375,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onClick(View view) {
                     if (!(view instanceof TextView)) return;
                     TextView textView = (TextView) view;
-                    CharSequence value = textView.getText();
+                    CharSequence value = TextLine.text(textView);
                     if (!(value instanceof Spanned)) return;
                     int target = getTargetOffset((Spanned) value);
                     if (target >= 0) navigateCorrectionOffset(textView, target);
@@ -5771,28 +6389,60 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private static android.graphics.drawable.ColorDrawable showLineFlashOverlay(TextView tv, int offset, android.graphics.drawable.ColorDrawable existing) {
-        if (tv == null) return null;
-        Layout layout = tv.getLayout();
-        CharSequence text = tv.getText();
-        if (layout == null || text == null || text.length() == 0 || layout.getText().length() != text.length()) return null;
-        int at = Math.max(0, Math.min(text.length() - 1, offset));
-        int line = layout.getLineForOffset(at);
-        int top = tv.getTotalPaddingTop() + layout.getLineTop(line);
-        int bottom = tv.getTotalPaddingTop() + layout.getLineBottom(line);
+    // Read only the target's local spans; no full-document scan or span mutation.
+    private static int flashTargetLength(CharSequence text, int offset) {
+        if (offset < 0 || offset > text.length()) return 0;
+        if (text instanceof Spanned) {
+            Spanned sp = (Spanned) text;
+            for (CorrectionNavSpan nav : sp.getSpans(offset, offset, CorrectionNavSpan.class)) {
+                if (sp.getSpanStart(nav) == offset && validNavSpan(sp, nav)) return nav.expected.length();
+            }
+            for (CorrectionNavSpan nav : sp.getSpans(offset, offset, CorrectionNavSpan.class)) {
+                if (sp.getSpanStart(nav) <= offset && offset < sp.getSpanEnd(nav) && validNavSpan(sp, nav)) return sp.getSpanEnd(nav) - offset;
+            }
+        }
+        return offset < text.length() ? Character.charCount(Character.codePointAt(text, offset)) : 0;
+    }
+
+    private static android.graphics.drawable.ColorDrawable showLineFlashOverlay(TextView tv, int offset, int targetLength, long until) {
+        if (tv == null || android.os.SystemClock.uptimeMillis() >= until) return null;
+        CharSequence text = TextLine.text(tv);
+        if (text == null || text.length() == 0) return null;
+        int at = Math.max(0, Math.min(text.length(), offset));
+        TextLine row = TextLine.at(tv, at);
+        if (row == null) return null;
+        int top = tv.getTotalPaddingTop() + row.top();
+        int bottom = tv.getTotalPaddingTop() + row.bottom();
         int left = tv.getTotalPaddingLeft();
         int right = Math.max(left, tv.getWidth() - tv.getTotalPaddingRight());
         if (bottom <= top || right <= left) return null;
-        android.graphics.drawable.ColorDrawable drawable = existing != null ? existing : new android.graphics.drawable.ColorDrawable(0x609E9E9E);
-        if (existing != null) tv.getOverlay().remove(existing);
+        // Exclude the exact target range from the grey background, using the existing layout.
+        // A deletion has no glyph to exclude; preserve the usual full-line flash for it.
+        android.graphics.Path excluded = null;
+        int end = (int) Math.min((long) text.length(), (long) offset + Math.max(0, targetLength));
+        end = Math.min(end, row.visibleEnd());
+        if (offset >= 0 && offset < end && offset == at) {
+            excluded = new android.graphics.Path();
+            row.layout.getSelectionPath(offset - row.base, end - row.base, excluded);
+            excluded.offset(left, tv.getTotalPaddingTop() + row.dy);
+        }
+        android.graphics.drawable.ColorDrawable drawable = new LineFlashDrawable(excluded, until);
         drawable.setBounds(left, top, right, bottom);
-        tv.getOverlay().add(drawable);
-        tv.invalidate(left, top, right, bottom);
+        if (tv instanceof LineFlashHost) {
+            ((LineFlashHost) tv).lineFlashLayer().add(tv, drawable);
+        } else {
+            tv.getOverlay().add(drawable);
+            tv.invalidate(left, top, right, bottom);
+        }
         return drawable;
     }
 
     private static void clearLineFlashOverlay(TextView tv, android.graphics.drawable.ColorDrawable drawable) {
         if (tv == null || drawable == null) return;
+        if (tv instanceof LineFlashHost) {
+            ((LineFlashHost) tv).lineFlashLayer().remove(tv, drawable);
+            return;
+        }
         android.graphics.Rect bounds = drawable.getBounds();
         tv.getOverlay().remove(drawable);
         if (!bounds.isEmpty()) tv.invalidate(bounds);
@@ -5801,9 +6451,9 @@ public class MainActivity extends AppCompatActivity {
 
     private static void jumpAndFlash(TextView textView, int offset, ScrollView preferred) {
         try {
-            CharSequence text = textView.getText(); if (text == null || offset < 0 || offset > text.length()) return; Layout layout = textView.getLayout(); if (layout == null) return;
-            int line = layout.getLineForOffset(Math.min(offset, Math.max(0, text.length() - 1)));
-            int y = textView.getTotalPaddingTop() + layout.getLineTop(line);
+            CharSequence text = TextLine.text(textView); if (text == null || offset < 0 || offset > text.length()) return;
+            TextLine row = TextLine.at(textView, offset); if (row == null) return;
+            int y = textView.getTotalPaddingTop() + row.top();
             ScrollView scroll = preferred;
             if (scroll == null) {
                 android.content.Context context = textView.getContext();
@@ -5816,11 +6466,18 @@ public class MainActivity extends AppCompatActivity {
             }
             if (scroll != null) scroll.scrollTo(0, Math.max(0, y - scroll.getHeight() / 3));
             final android.graphics.drawable.ColorDrawable[] flash = new android.graphics.drawable.ColorDrawable[1];
-            Runnable remove2 = () -> { clearLineFlashOverlay(textView, flash[0]); flash[0] = null; };
-            Runnable add2 = () -> { flash[0] = showLineFlashOverlay(textView, offset, flash[0]); AppExecutors.MAIN.postDelayed(remove2, 500L); };
-            Runnable remove1 = () -> { clearLineFlashOverlay(textView, flash[0]); flash[0] = null; AppExecutors.MAIN.postDelayed(add2, 300L); };
-            flash[0] = showLineFlashOverlay(textView, offset, null);
-            AppExecutors.MAIN.postDelayed(remove1, 500L);
+            final LineFlashTiming timing = new LineFlashTiming(text.length());
+            final long started = android.os.SystemClock.uptimeMillis();
+            final int length = flashTargetLength(text, offset);
+            Runnable clear = () -> { clearLineFlashOverlay(textView, flash[0]); flash[0] = null; };
+            flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.on);
+            AppExecutors.MAIN.postAtTime(clear, started + timing.on);
+            AppExecutors.MAIN.postAtTime(() -> {
+                clear.run();
+                if (textView.isShown() && TextLine.text(textView) == text)
+                    flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.end());
+            }, started + timing.secondStart());
+            AppExecutors.MAIN.postAtTime(clear, started + timing.end());
         } catch (Exception ignored) {}
     }
 
@@ -6445,8 +7102,10 @@ public class MainActivity extends AppCompatActivity {
         return result;
     }
 
-    private EditText inputText, editTemp, editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4, expandedEditText, expandedInputEditText;
-    private TextView outputText, tvWordCount, tvInputEditorWordCount, tvResultStaleWarning;
+    private EditText inputText, editTemp, editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4, expandedInputEditText;
+    private FlashEditText expandedEditText;
+    private FlashTextView outputText;
+    private TextView tvWordCount, tvInputEditorWordCount, tvResultStaleWarning;
     private ScrollView scrollView, editorScrollView;
     private ReturnToTopControl outputReturnTop, editorReturnTop, activeReturnTopGesture;
     private long editorNavigationGeneration;
@@ -6467,8 +7126,9 @@ public class MainActivity extends AppCompatActivity {
     private final int[] liveTouchLocation = new int[2];
     private android.view.ViewTreeObserver.OnPreDrawListener livePreDraw;
     private ReadingAnchor pendingReadingAnchor;
-    private int liveFlashRel = -1;
+    private int liveFlashRel = -1, liveFlashLength;
     private long liveFlashStarted;
+    private LineFlashTiming liveFlashTiming;
     private android.graphics.drawable.ColorDrawable liveFlashDrawable;
     private volatile boolean isCheckingMain, modelsLoading;
     private volatile long inferenceGeneration;
@@ -6535,7 +7195,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean pausedSourceMatches(){return interruptedPreviewSource!=null&&interruptedPreviewSource.equals(inputText.getText().toString());}
     private boolean canReviewCurrent(){return !isCheckingMain&&!displayedResultStale&&(!mainInterrupted||pausedSourceMatches());}
     private void saveReviewedResult(){
-        if(mainInterrupted){pausedReview.remember(interruptedPreviewSource,allSentencesBlocks);interruptedPreview=outputText.getText().toString();return;}
+        if(mainInterrupted){pausedReview.remember(interruptedPreviewSource,allSentencesBlocks);interruptedPreview=outputText.document().toString();return;}
         if(!displayedResultStale)pausedReview.remember(displayedResultInput,allSentencesBlocks);
         HistoryStore.saveBlocks(this,lastSavedHistoryFileId,allSentencesBlocks);
     }
@@ -6548,8 +7208,8 @@ public class MainActivity extends AppCompatActivity {
         String header=message+(stale?"（以下为修改前的部分清单）":"（以下为已显示的部分清单）");
         if(!interruptedRows.isEmpty()&&!stale){
             allSentencesBlocks=interruptedRows;isManuallyEditedOut=false;setResultStaleWarning(false);renderFinalBlocks();
-            pausedReview.remember(interruptedPreviewSource,allSentencesBlocks);interruptedPreview=outputText.getText().toString();
-        } else { outputText.setText(interruptedPreview==null?message:header+"\n\n"+interruptedPreview); }
+            pausedReview.remember(interruptedPreviewSource,allSentencesBlocks);interruptedPreview=outputText.document().toString();
+        } else { outputText.showDocument(interruptedPreview==null?message:header+"\n\n"+interruptedPreview); }
         btnCheck.setText("继续纠错"); btnCheck.setEnabled(true); btnCopy.setEnabled(false);btnSaveTxt.setEnabled(false);
     }
     private int saveFormat;
@@ -7252,8 +7912,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static final class LiveMarker {
-        final int start, end, bodyOffset;
-        LiveMarker(int start, int end, int bodyOffset) { this.start = start; this.end = end; this.bodyOffset = bodyOffset; }
+        final int start, end, bodyOffset, targetLength;
+        LiveMarker(int start, int end, int bodyOffset, int targetLength) { this.start = start; this.end = end; this.bodyOffset = bodyOffset; this.targetLength = targetLength; }
     }
 
     private static final class ReadingAnchor {
@@ -7294,11 +7954,10 @@ public class MainActivity extends AppCompatActivity {
     // Offsets refer to a stable prefix in each region, never to HTML or the changing header.
     private ReadingAnchor captureReadingAnchor() {
         if (pendingReadingAnchor != null) return pendingReadingAnchor;
-        Layout layout = outputText.getLayout(); int y = scrollView.getScrollY();
-        if (layout == null || outputText.length() == 0) return new ReadingAnchor(2, 0, y);
-        int pad = outputText.getTotalPaddingTop();
-        int line = layout.getLineForVertical(Math.max(0, y - pad));
-        int offset = layout.getLineStart(line), fine = y - pad - layout.getLineTop(line);
+        int y = scrollView.getScrollY(), pad = outputText.getTotalPaddingTop();
+        TextLine row = TextLine.vertical(outputText, y - pad);
+        if (row == null || outputText.document().length() == 0) return new ReadingAnchor(2, 0, y);
+        int offset = row.start(), fine = y - pad - row.top();
         if (liveBodyStart >= 0 && offset >= liveBodyStart) return new ReadingAnchor(0, offset - liveBodyStart, fine);
         if (liveErrorsStart >= 0 && offset >= liveErrorsStart && offset < liveErrorsEnd) return new ReadingAnchor(1, offset - liveErrorsStart, fine);
         return new ReadingAnchor(2, 0, y);
@@ -7306,13 +7965,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void restoreReadingAnchor(ReadingAnchor anchor, int errorsStart, int errorsEnd, int bodyStart) {
         if (anchor == null) return;
-        Layout layout = outputText.getLayout();
-        if (layout == null || anchor.region == 2) { setLiveScrollY(anchor.fineY); return; }
+        if (anchor.region == 2) { setLiveScrollY(anchor.fineY); return; }
         int base = anchor.region == 0 ? bodyStart : errorsStart;
         if (base < 0) { setLiveScrollY(scrollView.getScrollY()); return; }
-        int end = anchor.region == 0 ? outputText.length() : errorsEnd;
+        int end = anchor.region == 0 ? outputText.document().length() : errorsEnd;
         int offset = Math.min(Math.max(base, end - 1), base + anchor.offset);
-        setLiveScrollY(outputText.getTotalPaddingTop() + layout.getLineTop(layout.getLineForOffset(offset)) + anchor.fineY);
+        TextLine row = TextLine.at(outputText, offset);
+        if (row != null) setLiveScrollY(outputText.getTotalPaddingTop() + row.top() + anchor.fineY);
     }
 
     private void scheduleLiveLayout(long gen, ReadingAnchor anchor, boolean finished, int errorsStart, int errorsEnd, int bodyStart) {
@@ -7329,11 +7988,10 @@ public class MainActivity extends AppCompatActivity {
                     if (finished) setLiveScrollY(0);
                     else if (liveScrollMode == LIVE_SCROLL_FOLLOW_BOTTOM) setLiveScrollY(liveMaxScroll());
                     else if (liveScrollMode == LIVE_SCROLL_DEFAULT) {
-                        Layout layout = outputText.getLayout();
                         int y = 0;
-                        if (layout != null && errorsEnd > errorsStart && errorsStart >= 0) {
-                            int line = layout.getLineForOffset(errorsEnd - 1);
-                            y = outputText.getTotalPaddingTop() + layout.getLineBottom(line) - scrollView.getHeight() + dpPx(12f);
+                        if (errorsEnd > errorsStart && errorsStart >= 0) {
+                            TextLine row = TextLine.target(outputText, errorsEnd - 1, scrollView.getHeight());
+                            if (row != null) y = outputText.getTotalPaddingTop() + row.bottom() - scrollView.getHeight() + dpPx(12f);
                         }
                         setLiveScrollY(y);
                     }
@@ -7349,36 +8007,43 @@ public class MainActivity extends AppCompatActivity {
 
     private void clearLiveFlash() {
         clearLineFlashOverlay(outputText, liveFlashDrawable);
-        liveFlashDrawable = null; liveFlashRel = -1; liveFlashStarted = 0L;
+        liveFlashDrawable = null; liveFlashRel = -1; liveFlashStarted = 0L; liveFlashLength = 0; liveFlashTiming = null;
     }
 
     private void updateLiveFlash() {
         clearLineFlashOverlay(outputText, liveFlashDrawable);
         liveFlashDrawable = null;
-        if (liveFlashRel < 0) return;
+        if (liveFlashRel < 0 || liveFlashTiming == null) return;
         long age = android.os.SystemClock.uptimeMillis() - liveFlashStarted;
-        if (age >= 1300L) { liveFlashRel = -1; return; }
+        if (age >= liveFlashTiming.end()) { clearLiveFlash(); return; }
+        long until = liveFlashTiming.visibleUntil(age);
         int base = isCheckingMain ? liveBodyStart : lastRenderedBodyStart;
-        CharSequence text = outputText.getText();
+        CharSequence text = outputText.document();
         int offset = base + liveFlashRel;
-        if (base >= 0 && offset >= base && offset < text.length() && (age < 500L || age >= 800L)) {
-            liveFlashDrawable = showLineFlashOverlay(outputText, offset, null);
+        if (base >= 0 && offset >= base && offset < text.length() && until >= 0L) {
+            liveFlashDrawable = showLineFlashOverlay(outputText, offset, liveFlashLength, liveFlashStarted + until);
         }
     }
 
-    private void jumpLiveToOffset(int rel, long gen) {
+    private void jumpLiveToOffset(int rel, int length, long gen) {
         if (!isCheckingMain || gen != inferenceGeneration || liveGestureMoved) return;
         if (rel < 0) { AppToast.show(this, "该处位于暂省略的后文，纠错完成后可定位", Toast.LENGTH_SHORT); return; }
-        Layout layout = outputText.getLayout(); int offset = liveBodyStart + rel;
-        if (layout == null || liveBodyStart < 0 || offset >= outputText.length()) return;
+        int offset = liveBodyStart + rel;
+        if (liveBodyStart < 0 || offset >= outputText.document().length()) return;
+        TextLine row = TextLine.target(outputText, offset, scrollView.getHeight() / 3);
+        if (row == null) return;
         clearLivePreDraw(); liveScrollMode = LIVE_SCROLL_READING; liveDownward = false;
-        setLiveScrollY(outputText.getTotalPaddingTop() + layout.getLineTop(layout.getLineForOffset(offset)) - scrollView.getHeight() / 3);
+        setLiveScrollY(outputText.getTotalPaddingTop() + row.top() - scrollView.getHeight() / 3);
         if(outputReturnTop!=null)outputReturnTop.show(true);
-        clearLiveFlash(); liveFlashRel = rel; liveFlashStarted = android.os.SystemClock.uptimeMillis();
+        clearLiveFlash(); liveFlashRel = rel; liveFlashLength = length; liveFlashStarted = android.os.SystemClock.uptimeMillis();
         final long started = liveFlashStarted;
+        final LineFlashTiming timing = new LineFlashTiming(inputText.length());
+        liveFlashTiming = timing;
         updateLiveFlash();
-        Runnable refresh = () -> { if (gen == inferenceGeneration && started == liveFlashStarted && !isDestroyed()) updateLiveFlash(); };
-        AppExecutors.MAIN.postDelayed(refresh, 500L); AppExecutors.MAIN.postDelayed(refresh, 800L); AppExecutors.MAIN.postDelayed(refresh, 1300L);
+        Runnable refresh = () -> { if (gen == inferenceGeneration && started == liveFlashStarted && timing == liveFlashTiming && !isDestroyed()) updateLiveFlash(); };
+        AppExecutors.MAIN.postAtTime(refresh, started + timing.on);
+        AppExecutors.MAIN.postAtTime(refresh, started + timing.secondStart());
+        AppExecutors.MAIN.postAtTime(refresh, started + timing.end());
     }
 
     // Shared scroll-to-top affordance; observe gestures without consuming them or
@@ -7556,9 +8221,9 @@ public class MainActivity extends AppCompatActivity {
         }
         private boolean pastCorrectionList() {
             if(!scroll.isShown() || scroll.getScrollY()<dpPx(96f) || !scroll.canScrollVertically(-1))return false;
-            TextView tv=textView(); CharSequence text=tv.getText(); Layout layout=tv.getLayout();
-            if(layout==null || text.length()==0 || layout.getText().length()!=text.length())return false;
-            if(!editor && !isCheckingMain && text == cachedBoundarySource && layout == cachedBoundaryLayout && cachedBoundaryY >= 0) {
+            TextView tv=textView(); CharSequence text=TextLine.text(tv); Layout layout=TextLine.nativeLayout(tv);
+            if(text.length()==0 || layout==null && TextLine.book(tv)==null)return false;
+            if(layout!=null && !editor && !isCheckingMain && text == cachedBoundarySource && layout == cachedBoundaryLayout && cachedBoundaryY >= 0) {
                 return scroll.getScrollY() >= cachedBoundaryY;
             }
             int body=0;
@@ -7584,7 +8249,9 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
             if(body>=text.length())return false;
-            int boundary=tv.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(body));
+            TextLine row=TextLine.at(tv,body);
+            if(row==null)return false;
+            int boundary=tv.getTotalPaddingTop()+row.top();
             if(!editor && !isCheckingMain){cachedBoundarySource=text;cachedBoundaryLayout=layout;cachedBoundaryY=boundary;}
             return scroll.getScrollY()>=boundary;
         }
@@ -7607,7 +8274,7 @@ public class MainActivity extends AppCompatActivity {
             if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
         }
         private ArrayList<CorrectionNavSpan> targets() {
-            CharSequence text=textView().getText();
+            CharSequence text=TextLine.text(textView());
             if(isCheckingMain || !(text instanceof Spanned)) return new ArrayList<>();
             if(cachedNavList != null && text == cachedNavSource && text.length() == cachedNavLength) return cachedNavList;
             Spanned spanned = (Spanned) text;
@@ -7621,13 +8288,13 @@ public class MainActivity extends AppCompatActivity {
             return list;
         }
         private int viewportOffset() {
-            TextView tv=textView(); Layout layout=tv.getLayout();
-            if(layout==null) return 0;
+            TextView tv=textView();
             int y=Math.max(0,scroll.getScrollY()-tv.getTotalPaddingTop()+scroll.getHeight()/3);
-            return layout.getLineStart(layout.getLineForVertical(y));
+            TextLine row=TextLine.vertical(tv,y);
+            return row==null?0:row.start();
         }
         private CorrectionNavSpan find(ArrayList<CorrectionNavSpan> list,int direction) {
-            Spanned text=(Spanned)textView().getText();
+            Spanned text=(Spanned)TextLine.text(textView());
             int[] starts = (list == cachedNavList && cachedNavStarts != null && cachedNavStarts.length == list.size()) ? cachedNavStarts : null;
             int offset=viewportOffset();
             if(direction>0) {
@@ -7695,14 +8362,14 @@ public class MainActivity extends AppCompatActivity {
             hide();
         }
         void selectAt(int offset) {
-            if(!(textView().getText() instanceof Spanned)) return;
-            Spanned t=(Spanned)textView().getText();
+            if(!(TextLine.text(textView()) instanceof Spanned)) return;
+            Spanned t=(Spanned)TextLine.text(textView());
             for(CorrectionNavSpan n:targets()) {int a=t.getSpanStart(n),b=t.getSpanEnd(n); if(offset>=a && (offset<b || a==b&&offset==a)) {anchorOrder=n.order;show(true);return;}}
         }
         void navigateOffset(int offset) {
-            TextView tv=textView(); if(offset<0||offset>tv.length())return;
-            if(tv.getText() instanceof Spanned) {
-                Spanned t=(Spanned)tv.getText();
+            TextView tv=textView(); if(offset<0||offset>TextLine.text(tv).length())return;
+            if(TextLine.text(tv) instanceof Spanned) {
+                Spanned t=(Spanned)TextLine.text(tv);
                 CorrectionNavSpan match=null;
                 for(CorrectionNavSpan n:targets()) if(t.getSpanStart(n)==offset || (offset>=t.getSpanStart(n)&&offset<t.getSpanEnd(n))) {match=n;break;}
                 if(match!=null){jump(match);return;}
@@ -7722,24 +8389,25 @@ public class MainActivity extends AppCompatActivity {
             navFlashDrawable=null;
         }
         private void jump(CorrectionNavSpan target) {
-            TextView tv=textView(); if(!(tv.getText() instanceof Spannable))return;
-            Spannable text=(Spannable)tv.getText(); if(!validNavSpan(text,target))return;
+            TextView tv=textView(); if(!(TextLine.text(tv) instanceof Spannable))return;
+            Spannable text=(Spannable)TextLine.text(tv); if(!validNavSpan(text,target))return;
             anchorOrder=target.order;
             jumpToOffset(text.getSpanStart(target),target);
         }
         private void jumpToOffset(int offset,CorrectionNavSpan target){
-            TextView tv=textView(); CharSequence snapshot=tv.getText();
+            TextView tv=textView(); CharSequence snapshot=TextLine.text(tv);
             clearNavFlash(); if(editor)editorNavigationGeneration++;
             final long token=flashGeneration;
             java.util.function.BooleanSupplier valid=()->token==flashGeneration&&!isDestroyed()&&!isFinishing()
-                    &&tv.isShown()&&tv.getText()==snapshot
+                    &&tv.isShown()&&TextLine.text(tv)==snapshot
                     &&(target==null||snapshot instanceof Spanned&&validNavSpan((Spanned)snapshot,target));
             java.util.function.IntSupplier currentOffset=()->target==null?offset:((Spanned)snapshot).getSpanStart(target);
             Runnable locate=()->{
                 if(!valid.getAsBoolean())return;
-                Layout l=tv.getLayout(); if(l==null||l.getText().length()!=snapshot.length())return;
                 int a=Math.max(0,Math.min(snapshot.length(),currentOffset.getAsInt()));
-                int y=tv.getTotalPaddingTop()+l.getLineTop(l.getLineForOffset(a));
+                TextLine row=TextLine.target(tv,a,scroll.getHeight()/3);
+                if(row==null)return;
+                int y=tv.getTotalPaddingTop()+row.top();
                 scroll.scrollTo(0,Math.max(0,y-scroll.getHeight()/3));
                 // A direct jump still flashes even if the summary is visible; only the
                 // floating navigation group is gated by the summary boundary.
@@ -7747,26 +8415,25 @@ public class MainActivity extends AppCompatActivity {
             };
             locate.run(); tv.post(locate);
             if(editor){tv.postDelayed(locate,120);tv.postDelayed(locate,260);}
-            Runnable remove2=()->{
+            final LineFlashTiming timing=new LineFlashTiming(snapshot.length());
+            Runnable clear=()->{
                 if(token==flashGeneration){clearLineFlashOverlay(tv,navFlashDrawable);navFlashDrawable=null;}
-            };
-            Runnable add2=()->{
-                if(!valid.getAsBoolean())return;
-                navFlashDrawable=showLineFlashOverlay(tv,currentOffset.getAsInt(),navFlashDrawable);
-                tv.postDelayed(remove2,500L);
-            };
-            Runnable remove1=()->{
-                if(token!=flashGeneration)return;
-                clearLineFlashOverlay(tv,navFlashDrawable);navFlashDrawable=null;
-                tv.postDelayed(add2,300L);
             };
             Runnable add1=()->{
                 if(!valid.getAsBoolean())return;
-                navFlashDrawable=showLineFlashOverlay(tv,currentOffset.getAsInt(),navFlashDrawable);
-                tv.postDelayed(remove1,500L);
+                long started=android.os.SystemClock.uptimeMillis();
+                int at=currentOffset.getAsInt();
+                int length=target==null?flashTargetLength(snapshot,at):target.expected.length();
+                navFlashDrawable=showLineFlashOverlay(tv,at,length,started+timing.on);
+                AppExecutors.MAIN.postAtTime(clear,started+timing.on);
+                AppExecutors.MAIN.postAtTime(()->{
+                    clear.run();
+                    if(!valid.getAsBoolean())return;
+                    navFlashDrawable=showLineFlashOverlay(tv,currentOffset.getAsInt(),length,started+timing.end());
+                },started+timing.secondStart());
+                AppExecutors.MAIN.postAtTime(clear,started+timing.end());
             };
-            // Preserve the 500 ms / 300 ms / 500 ms whole-line grey double flash via ViewOverlay
-            // (zero Spannable mutation / zero TextView relayout) with chained timers so long texts always flash twice.
+            // Use absolute times instead of chained delays; expired flashes never restart.
             long delay=editor?300L:80L;
             tv.postDelayed(add1,delay);
         }
@@ -7848,7 +8515,19 @@ public class MainActivity extends AppCompatActivity {
         navRoot.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             outputReturnTop.positionGroup(); editorReturnTop.positionGroup();
         });
-        editorScrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> editorReturnTop.onScrolled(y, oldY));
+        editorScrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            expandedEditText.viewportChanged(y, v.getHeight());
+            editorReturnTop.onScrolled(y, oldY);
+        });
+        // A keyboard, panel or orientation change can expose more of a cached child.
+        View.OnLayoutChangeListener viewportResize = (v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b-t != ob-ot || r-l != or-ol) {
+                if (v == scrollView) outputText.invalidate();
+                else expandedEditText.invalidate();
+            }
+        };
+        scrollView.addOnLayoutChangeListener(viewportResize);
+        editorScrollView.addOnLayoutChangeListener(viewportResize);
         View touchArea = findViewById(R.id.scrollTouchArea);
         touchArea.setOnTouchListener((v, event) -> {
             int max = liveMaxScroll();
@@ -7864,7 +8543,8 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
         scrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
-            outputReturnTop.onScrolled(y, oldY);
+            outputText.viewportChanged(y, oldY);
+            outputReturnTop.onScrolled(scrollView.getScrollY(), oldY);
             if (!isCheckingMain || liveProgrammaticScroll || livePreDraw != null || y == oldY) return;
             if (isTouchingScrollView && liveGestureMoved) { liveDownward = y > oldY; liveScrollMode = LIVE_SCROLL_READING; }
             else if (liveGestureMoved && liveDownward && y > oldY && liveAtBottom()) liveScrollMode = LIVE_SCROLL_FOLLOW_BOTTOM;
@@ -8473,7 +9153,7 @@ public class MainActivity extends AppCompatActivity {
         outputText.setOnTouchListener(new View.OnTouchListener() {
             boolean triggered; float startX, startY, rawX, rawY;
             final Runnable longPress = () -> {
-                CharSequence current = outputText.getText();
+                CharSequence current = outputText.document();
                 if (current == null || current.length() == 0 || (current.length() <= 10 && ("正在加载...".contentEquals(current) || "已加载。".contentEquals(current))) || isCheckingMain || mainInterrupted || (!isManuallyEditedOut && lastEditorSpannable == null && (allSentencesBlocks == null || allSentencesBlocks.isEmpty()))) return;
                 triggered = true; outputText.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
                 ViewGroup parent = (ViewGroup) scrollView.getParent(); int[] location = new int[2]; parent.getLocationOnScreen(location); int centerX = (int) (rawX - location[0]), centerY = (int) (rawY - location[1]);
@@ -8492,12 +9172,27 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    // Resolve positions only after the replacement document has its new width.
+    private void restoreOutputPosition(int offset, int fine, int fallback) {
+        CharSequence snapshot = outputText.document();
+        outputText.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                android.view.ViewTreeObserver observer = outputText.getViewTreeObserver();
+                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                if (snapshot != outputText.document() || isDestroyed() || isFinishing()) return true;
+                TextLine row = offset < 0 ? null : TextLine.target(outputText, offset, Math.max(0, -fine));
+                setLiveScrollY(row == null ? fallback : outputText.getTotalPaddingTop() + row.top() + fine);
+                return true;
+            }
+        });
+    }
+
     private void openEditor() {
         editorNavigationGeneration++;
         if (outputReturnTop != null) outputReturnTop.reset();
         if (editorReturnTop != null) editorReturnTop.reset();
         originalIsManuallyEdited = isManuallyEditedOut;
-        if (isManuallyEditedOut) { lastEditorSpannable = new SpannableStringBuilder(outputText.getText()); normalizePortableJumpSpans(lastEditorSpannable); }
+        if (isManuallyEditedOut) { lastEditorSpannable = new SpannableStringBuilder(outputText.document()); normalizePortableJumpSpans(lastEditorSpannable); }
         else if (lastEditorSpannable == null && allSentencesBlocks != null && !allSentencesBlocks.isEmpty()) { lastEditorSpannable = buildEditorSpannable(); }
         if (lastEditorSpannable == null) return;
         originalEditorText = lastEditorSpannable.toString(); isEditorSelfModifying = true; expandedEditText.setText(lastEditorSpannable);
@@ -8515,8 +9210,8 @@ public class MainActivity extends AppCompatActivity {
                 renderFinalBlocks();
                 saveReviewedResult();
                 final int resume=caret;
-                final CharSequence rendered=outputText.getText();
-                closeEditor(()->{if(outputText.getText()==rendered)resumeReviewAt(resume);});
+                final CharSequence rendered=outputText.document();
+                closeEditor(()->{if(outputText.document()==rendered)resumeReviewAt(resume);});
                 return;
             }
             // Legacy histories have only rendered text, not original revision identities.
@@ -8524,15 +9219,15 @@ public class MainActivity extends AppCompatActivity {
             SpannableStringBuilder snapshot = new SpannableStringBuilder(expandedEditText.getText());
             normalizePortableJumpSpans(snapshot);
             lastEditorSpannable = new SpannableStringBuilder(snapshot);
-            outputText.setText(snapshot); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
+            outputText.showDocument(snapshot); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
             if (lastSavedHistoryFileId != null) { HistoryStore.saveManual(this, lastSavedHistoryFileId, snapshot); saveHistory(extractCleanTextFromSpanned(snapshot), lastSavedHistoryFileId); }
         }
         closeEditor();
     }
 
     private void resumeReviewAt(int cleanOffset){
-        if(isDestroyed()||isFinishing()||isEditorOpen||isCheckingMain||!(outputText.getText() instanceof Spanned))return;
-        Spanned text=(Spanned)outputText.getText();List<int[]> ranges=reviewIgnoredRanges(text);
+        if(isDestroyed()||isFinishing()||isEditorOpen||isCheckingMain||!(outputText.document() instanceof Spanned))return;
+        Spanned text=(Spanned)outputText.document();List<int[]> ranges=reviewIgnoredRanges(text);
         for(CorrectionNavSpan n:navSpans(text))if(cleanReviewOffset(text.getSpanStart(n),ranges)>=cleanOffset){navigateCorrectionOffset(outputText,text.getSpanStart(n));return;}
         int target=Math.max(0,cleanOffset);for(int[] r:ranges){if(r[0]<=target)target+=r[1]-r[0];else break;}
         navigateCorrectionOffset(outputText,Math.min(target,text.length()));
@@ -8865,13 +9560,15 @@ public class MainActivity extends AppCompatActivity {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (clipboard != null && clipboard.hasPrimaryClip() && clipboard.getPrimaryClip().getItemCount() > 0) { CharSequence value = clipboard.getPrimaryClip().getItemAt(0).getText(); if (value != null) checkAndPromptCleanup(this, value.toString(), cleaned -> { lastSavedHistoryFileId = null; boolean oldSuppress = suppressSymbolCleanup; suppressSymbolCleanup = true; try { inputText.setText(cleaned); } finally { suppressSymbolCleanup = oldSuppress; } inputSyncHandler.removeCallbacksAndMessages(null); mainSyncDirty = false; DraftSync.publish(sp, cleaned); }); }
         });
-        btnClear.setOnClickListener(v -> { cancelImport(); cancelMainCheck(); clearInterruptedPreview(); btnCheck.setText("开始纠错"); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; inputText.setText(""); allSentencesBlocks.clear(); outputText.setText(""); isManuallyEditedOut = false; setResultStaleWarning(false); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); isCheckingMain = false; });
+        btnClear.setOnClickListener(v -> { historyRestoreGeneration++; cancelImport(); cancelMainCheck(); resetLivePreview();
+            lastEditorSpannable = null; currentClauseLinks.clear(); pairedPunctuationNavigation.clear();
+            clearInterruptedPreview(); btnCheck.setText("开始纠错"); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; inputText.setText(""); allSentencesBlocks.clear(); outputText.showDocument(""); isManuallyEditedOut = false; setResultStaleWarning(false); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); isCheckingMain = false; });
         btnCheck.setOnClickListener(v -> {
             InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); if (manager != null) manager.hideSoftInputFromWindow(v.getWindowToken(), 0);
             if (isCheckingMain) { cancelMainCheck(); return; }
             Runnable execute = () -> beginCheck();
             if (!mainInterrupted && (isManuallyEditedOut || hasReviewEdits()) && !displayedResultStale) {
-                CharSequence displayed = outputText.getText();
+                CharSequence displayed = outputText.document();
                 String editedText = isManuallyEditedOut ? (displayed instanceof Spanned ? extractCleanTextFromSpanned((Spanned) displayed) : displayed.toString()) : getCleanTextStatic();
                 if (editedText.trim().isEmpty()) {
                     isManuallyEditedOut = false;
@@ -8885,8 +9582,16 @@ public class MainActivity extends AppCompatActivity {
             } else execute.run();
         });
         btnCopy.setOnClickListener(v -> {
-            String value = isManuallyEditedOut ? extractCleanTextFromSpanned((Spanned) outputText.getText()) : getCleanTextStatic(); if (value.isEmpty()) return;
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Corrected Article", value)); AppToast.show(this, "已复制修正后的全文。", Toast.LENGTH_SHORT);
+            String value = isManuallyEditedOut ? extractCleanTextFromSpanned((Spanned) outputText.document()) : getCleanTextStatic(); if (value.isEmpty()) return;
+            try {
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard == null) throw new IllegalStateException("剪贴板不可用");
+                clipboard.setPrimaryClip(ClipData.newPlainText("Corrected Article", value));
+                AppToast.show(this, "已复制修正后的全文。", Toast.LENGTH_SHORT);
+            } catch (Exception unavailable) {
+                // Large payloads can exceed the system clipboard's transaction limit.
+                AppToast.show(this, "系统未能复制全文，请使用「保存」导出。", Toast.LENGTH_LONG);
+            }
         });
         btnSaveTxt.setOnClickListener(v -> chooseSaveFormat());
     }
@@ -8905,7 +9610,7 @@ public class MainActivity extends AppCompatActivity {
             if(displayedResultInput!=null&&displayedResultInput.equals(inputText.getText().toString())&&!isManuallyEditedOut){
                 // Preserve the previously validated list until the new run publishes its first snapshot.
                 int length=0;boolean valid=true;for(List<TextBlock> row:allSentencesBlocks)for(TextBlock b:row){if(!displayedResultInput.startsWith(b.original,length))valid=false;length+=b.original.length();}
-                if(valid&&length==displayedResultInput.length()){interruptedRows=copyReviewRows(allSentencesBlocks);interruptedPreviewSource=displayedResultInput;interruptedPreview=outputText.getText().toString();}
+                if(valid&&length==displayedResultInput.length()){interruptedRows=copyReviewRows(allSentencesBlocks);interruptedPreviewSource=displayedResultInput;interruptedPreview=outputText.document().toString();}
             }
         }
         pausedReview.rebase(inputText.getText().toString());
@@ -8952,8 +9657,8 @@ public class MainActivity extends AppCompatActivity {
         isCheckingMain = true;
         btnCheck.setText("取消");
         if (interruptedPreview!=null) {
-            outputText.setText("正在继续纠错，核验已有进度…\n\n"+interruptedPreview);
-        } else { outputText.setText(mainInterrupted?"正在继续纠错...":"正在纠错..."); setLiveScrollY(0); }
+            outputText.showDocument("正在继续纠错，核验已有进度…\n\n"+interruptedPreview);
+        } else { outputText.showDocument(mainInterrupted?"正在继续纠错...":"正在纠错..."); setLiveScrollY(0); }
         doInference(fast, temperature);
     }
 
@@ -8968,7 +9673,7 @@ public class MainActivity extends AppCompatActivity {
         String[] options = {"TXT 纯文本", "MD 文档", "PDF 文档", "DOCX 文档", "JPG 图片", "PNG 图片"};
         new AlertDialog.Builder(this).setTitle("选择保存格式").setItems(options, (dialog, which) -> {
             saveFormat = which;
-            String text = fromEditor ? overrideText : (isManuallyEditedOut ? extractCleanTextFromSpanned((Spanned) outputText.getText()) : getCleanTextStatic());
+            String text = fromEditor ? overrideText : (isManuallyEditedOut ? extractCleanTextFromSpanned((Spanned) outputText.document()) : getCleanTextStatic());
             boolean corrected = false;
             if (text.isEmpty()) { text = raw; AppToast.show(this, "未开始纠错，将保存原始文本为" + options[which].split(" ")[0] + "格式", Toast.LENGTH_LONG); }
             else if (isManuallyEditedOut || editorModified || hasReviewEdits()) corrected = true;
@@ -8990,7 +9695,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
         });
         findViewById(R.id.btnClearHistory).setOnClickListener(v -> new AlertDialog.Builder(this).setMessage("是否清空全部历史记录？").setPositiveButton("是", (d, w) -> {
-            historyRestoreGeneration++; clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; isManuallyEditedOut = false; boolean old = isRestoringHistory; isRestoringHistory = true; inputText.setText(""); isRestoringHistory = old; allSentencesBlocks.clear(); outputText.setText(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false);
+            historyRestoreGeneration++; clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; isManuallyEditedOut = false; boolean old = isRestoringHistory; isRestoringHistory = true; inputText.setText(""); isRestoringHistory = old; allSentencesBlocks.clear(); outputText.showDocument(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false);
             LinearLayout historyContainer = findViewById(R.id.llHistory); if (historyContainer != null) historyContainer.removeAllViews();
             HistoryStore.clear(this, sp, () -> { if (!isFinishing() && !isDestroyed()) renderHistoryUI(); });
             AppToast.show(this, "历史记录已全部清空", Toast.LENGTH_SHORT);
@@ -9143,12 +9848,14 @@ public class MainActivity extends AppCompatActivity {
             List<List<TextBlock>> restoredBlocks = blocks.isEmpty() ? null : deserializeBlocks(blocks);
             AppExecutors.MAIN.post(() -> {
                 if (isFinishing() || isDestroyed() || restoreGeneration != historyRestoreGeneration) return;
+                resetLivePreview();
+                lastEditorSpannable = null; currentClauseLinks.clear();
                 isRestoringHistory = true; inputText.setText(full); isRestoringHistory = false; lastSavedHistoryFileId = fileId;
                 if (!manual.isEmpty()) {
-                    if (restored != null) { clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); isManuallyEditedOut = true; lastEditorSpannable = new SpannableStringBuilder(restored); setResultStaleWarning(false); outputText.setText(restored); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT); btnCheck.setText("继续纠错"); btnCopy.setEnabled(true); btnSaveTxt.setEnabled(true); }
+                    if (restored != null) { clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); isManuallyEditedOut = true; lastEditorSpannable = new SpannableStringBuilder(restored); setResultStaleWarning(false); outputText.showDocument(restored); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT); btnCheck.setText("继续纠错"); btnCopy.setEnabled(true); btnSaveTxt.setEnabled(true); }
                 } else if (!blocks.isEmpty()) {
                     clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); isManuallyEditedOut = false; allSentencesBlocks = restoredBlocks; lastTimeMs = Math.max(0L, record.optLong("elapsedMs", 0L)); showJumpHintForCurrentResult = false; pendingFreshJumpHintDecision = false; setResultStaleWarning(false); renderFinalBlocks(); btnCheck.setText("继续纠错"); btnCopy.setEnabled(true); btnSaveTxt.setEnabled(true);
-                } else { isManuallyEditedOut = false; allSentencesBlocks.clear(); outputText.setText(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); }
+                } else { isManuallyEditedOut = false; allSentencesBlocks.clear(); outputText.showDocument(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); }
                 progressBar.setVisibility(View.INVISIBLE); progressBar.setIndeterminate(false);
             });
         });
@@ -9156,7 +9863,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void deleteHistoryRecord(int index, String fileId) {
         if (fileId != null && !fileId.isEmpty() && fileId.equals(lastSavedHistoryFileId)) {
-            historyRestoreGeneration++; clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; isManuallyEditedOut = false; boolean old = isRestoringHistory; isRestoringHistory = true; inputText.setText(""); isRestoringHistory = old; allSentencesBlocks.clear(); outputText.setText(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); AppToast.show(this, "当前显示的历史记录已被删除", Toast.LENGTH_SHORT);
+            historyRestoreGeneration++; clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; isManuallyEditedOut = false; boolean old = isRestoringHistory; isRestoringHistory = true; inputText.setText(""); isRestoringHistory = old; allSentencesBlocks.clear(); outputText.showDocument(""); setResultStaleWarning(false); btnCheck.setText("开始纠错"); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); AppToast.show(this, "当前显示的历史记录已被删除", Toast.LENGTH_SHORT);
         }
         HistoryStore.deleteRecord(this, sp, fileId, index, () -> { if (!isFinishing() && !isDestroyed()) renderHistoryUI(); });
     }
@@ -9178,11 +9885,13 @@ public class MainActivity extends AppCompatActivity {
         flushInputSync(); saveSettings(currentIsFast);
         if (screenStateToken == null) screenStateToken = java.util.UUID.randomUUID().toString();
         boolean manualSnapshot = isManuallyEditedOut;
-        CharSequence manualText = isEditorOpen ? expandedEditText.getText() : outputText.getText();
+        CharSequence manualText = isEditorOpen ? expandedEditText.getText() : outputText.document();
         List<List<TextBlock>> snapshotBlocks=allSentencesBlocks;
         if(isEditorOpen&&!manualSnapshot&&hasDisplayedCorrectionResult()&&!manualText.toString().equals(originalEditorText))snapshotBlocks=carryEditorReview((Spanned)manualText,allSentencesBlocks);
         try {
             EditText active = isInputEditorOpen ? expandedInputEditText : inputText;
+            int scrollY = scrollView.getScrollY(), pad = outputText.getTotalPaddingTop();
+            TextLine first = TextLine.vertical(outputText, scrollY - pad);
             JSONObject snapshot = new JSONObject().put("token", screenStateToken).put("input", active.getText().toString())
                     .put("revision", DraftSync.read(sp).revision).put("selection", active.getSelectionStart())
                     .put("source", displayedResultInput == null ? JSONObject.NULL : displayedResultInput)
@@ -9191,8 +9900,10 @@ public class MainActivity extends AppCompatActivity {
                     .put("manual", manualSnapshot && !isCheckingMain)
                     .put("blocks", isCheckingMain || mainInterrupted || manualSnapshot ? "" : serializeBlocks(snapshotBlocks))
                     .put("manual_text", manualSnapshot && !isCheckingMain ? serializeSpannable(new SpannableString(manualText)) : "")
-                    .put("message", isCheckingMain || mainInterrupted ? "纠错因界面重建中断，请重新开始。" : (manualSnapshot || (snapshotBlocks != null && !snapshotBlocks.isEmpty()) ? "" : outputText.getText().toString()))
-                    .put("scroll", scrollView.getScrollY());
+                    .put("message", isCheckingMain || mainInterrupted ? "纠错因界面重建中断，请重新开始。" : (manualSnapshot || (snapshotBlocks != null && !snapshotBlocks.isEmpty()) ? "" : outputText.document().toString()))
+                    .put("scroll", scrollY)
+                    .put("scrollOffset", first == null || isCheckingMain || mainInterrupted ? -1 : first.start())
+                    .put("scrollFine", first == null ? 0 : scrollY - pad - first.top());
             ScreenStateStore.write(new File(getFilesDir(), "screen_state.json"), snapshot);
             state.putString("screen_state_token", screenStateToken);
         } catch (Exception error) { AppToast.show(this, "界面状态保存失败：" + errorDetails(error), Toast.LENGTH_LONG); }
@@ -9226,19 +9937,21 @@ public class MainActivity extends AppCompatActivity {
                 SpannableStringBuilder restoredManual = deserializeSpannable(snapshot.getString("manual_text"));
                 if (restoredManual != null) {
                     lastEditorSpannable = new SpannableStringBuilder(restoredManual);
-                    outputText.setText(restoredManual);
+                    outputText.showDocument(restoredManual);
                     outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
                 } else {
                     isManuallyEditedOut = false;
                     lastEditorSpannable = null;
-                    outputText.setText(snapshot.optString("message", ""));
+                    outputText.showDocument(snapshot.optString("message", ""));
                 }
             } else if (!allSentencesBlocks.isEmpty()) renderFinalBlocks();
-            else outputText.setText(snapshot.optString("message", ""));
+            else outputText.showDocument(snapshot.optString("message", ""));
             setResultStaleWarning(DraftSync.resultIsStale(text, displayedResultInput, hasDisplayedCorrectionResult()));
             btnCopy.setEnabled(hasDisplayedCorrectionResult()); btnCheck.setText(hasDisplayedCorrectionResult() ? "继续纠错" : "开始纠错");
-            int scroll = snapshot.optInt("scroll", 0); scrollView.post(() -> scrollView.scrollTo(0, scroll));
-        } catch (Exception error) { outputText.setText("界面状态恢复失败：" + errorDetails(error)); }
+            int scroll = snapshot.optInt("scroll", 0), position = snapshot.optInt("scrollOffset", -1);
+            int fine = snapshot.optInt("scrollFine", 0);
+            restoreOutputPosition(position, fine, scroll);
+        } catch (Exception error) { outputText.showDocument("界面状态恢复失败：" + errorDetails(error)); }
     }
 
     @Override protected void onPause() { flushInputSync(); saveSettings(currentIsFast); super.onPause(); }
@@ -9261,6 +9974,7 @@ public class MainActivity extends AppCompatActivity {
         if (text == null || text.equals(inputText.getText().toString())) return;
         historyRestoreGeneration++;
         if (isCheckingMain) cancelMainCheck();
+        resetLivePreview();
         clearInterruptedPreview(); resumeMain=new CorrectionCore.ResumeState();
         allSentencesBlocks.clear();
         isManuallyEditedOut = false;
@@ -9270,7 +9984,7 @@ public class MainActivity extends AppCompatActivity {
         showJumpHintForCurrentResult = false;
         pendingFreshJumpHintDecision = false;
         setResultStaleWarning(false);
-        outputText.setText("");
+        outputText.showDocument("");
         btnCopy.setEnabled(false);
         btnCheck.setText("开始纠错");
         btnCheck.setEnabled(true);
@@ -9552,9 +10266,10 @@ public class MainActivity extends AppCompatActivity {
                         if (truncated[0]) appendSectionHeader(preview, "\n……（文本过长，暂省略）");
                         if (errorsStart >= 0) for (LiveMarker marker : liveMarkers) {
                             final int rel = marker.bodyOffset >= liveBody.length() ? -1 : marker.bodyOffset;
+                            final int targetLength = rel < 0 ? 0 : Math.min(marker.targetLength, liveBody.length() - rel);
                             preview.setSpan(new JumpSpan() {
                                 @Override public int getTargetOffset(Spanned text) { return rel < 0 ? -1 : bodyStart + rel; }
-                                @Override public void onClick(View view) { jumpLiveToOffset(rel, generation); }
+                                @Override public void onClick(View view) { jumpLiveToOffset(rel, targetLength, generation); }
                                 @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(rel >= 0); }
                             }, errorsStart + marker.start, errorsStart + marker.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         }
@@ -9570,7 +10285,7 @@ public class MainActivity extends AppCompatActivity {
                             if (!(outputText.getMovementMethod() instanceof MyLinkMovementMethod)) outputText.setMovementMethod(MyLinkMovementMethod.getInstance());
                             outputText.setHighlightColor(Color.TRANSPARENT);
                             liveProgrammaticScroll = true;
-                            try { outputText.setText(preview, TextView.BufferType.SPANNABLE); } finally { liveProgrammaticScroll = false; }
+                            try { outputText.showDocument(preview, bodyStart); } finally { liveProgrammaticScroll = false; }
                             liveErrorsStart = es; liveErrorsEnd = ee; liveBodyStart = bodyStart;
                             scheduleLiveLayout(generation, anchor, false, es, ee, bodyStart);
                         });
@@ -9615,13 +10330,13 @@ public class MainActivity extends AppCompatActivity {
         for (TextBlock block : sentence) if (isActiveCorrection(block)) { hasError = true; break; }
         if (!hasError) return;
         for (List<TextBlock> group : buildErrorGroups(sentence)) {
-            List<TextBlock> active=new ArrayList<>();int target=-1;
+            List<TextBlock> active=new ArrayList<>();int target=-1, targetLength=0;
             for (TextBlock block : group) if (isActiveCorrection(block)) {
-                active.add(block);Integer offset=offsets.get(block);if(target<0&&offset!=null)target=offset;
+                active.add(block);Integer offset=offsets.get(block);if(target<0&&offset!=null){target=offset;targetLength=block.current.length();}
             }
             if(active.isEmpty())continue;
             int start=builder.length();appendReviewNumbers(builder,active);
-            markers.add(new LiveMarker(start,builder.length(),target));count[0]+=active.size();
+            markers.add(new LiveMarker(start,builder.length(),target,targetLength));count[0]+=active.size();
             // Same text and styling helpers as the final checklist, but no edit actions until completion.
             for (TextBlock block : group) {
                 if (isActiveCorrection(block)) appendCorrection(builder, block, false);
@@ -9631,6 +10346,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
     private List<List<TextBlock>> buildErrorGroups(List<TextBlock> sentence) {
+        boolean any = false;
+        for (TextBlock block : sentence) if (isActiveCorrection(block)) { any = true; break; }
+        if (!any) return Collections.emptyList();
         List<List<TextBlock>> clauses = new ArrayList<>(); List<TextBlock> clause = new ArrayList<>();
         for (TextBlock block : sentence) {
             if (block.isMutable) clause.add(block);
@@ -9731,7 +10449,7 @@ public class MainActivity extends AppCompatActivity {
                 block.userModified = which == restore || !block.current.equals(block.modelCorrected);
                 block.reviewed = true;
             }
-            renderFinalBlocks();
+            renderAfterReview(block);
             saveReviewedResult();
             if (which == restoreAll) AppToast.show(this, "全文此类修改已还原。", Toast.LENGTH_SHORT);
         });
@@ -9758,7 +10476,7 @@ public class MainActivity extends AppCompatActivity {
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("手动修改").setView(content).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{
             if(!containsReviewBlock(block)||!canReviewCurrent())return;
             block.current=field.getText().toString();block.userModified=true;block.reviewed=true;
-            renderFinalBlocks();saveReviewedResult();
+            renderAfterReview(block);saveReviewedResult();
         }).create();
         dialog.setOnDismissListener(d->{if(outputReturnTop!=null){outputReturnTop.revisionDialogOpen=false;outputReturnTop.show(true);}});
         dialog.setOnShowListener(d->{field.requestFocus();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);});
@@ -9865,6 +10583,26 @@ public class MainActivity extends AppCompatActivity {
         return orders;
     }
 
+    private void renderAfterReview(TextBlock block) {
+        // When a row (or hundreds of rows) disappears, keep the edited word
+        // at its screen position. Reviewing from the checklist stays there.
+        int scroll = scrollView.getScrollY();
+        int pad = outputText.getTotalPaddingTop();
+        int at = lastRenderedBodyStart + block.displayedStart;
+        int fine = Integer.MIN_VALUE;
+        if (block.displayedStart >= 0 && lastRenderedBodyStart >= 0 && at <= outputText.document().length()) {
+            TextLine first = TextLine.vertical(outputText, scroll - pad);
+            TextLine last = TextLine.vertical(outputText, scroll + scrollView.getHeight() - pad - 1);
+            if (first != null && last != null && at >= first.start()
+                    && at <= last.base + last.layout.getLineEnd(last.line)) {
+                TextLine row = TextLine.at(outputText, at);
+                if (row != null) fine = scroll - pad - row.top();
+            }
+        }
+        renderFinalBlocks();
+        if (fine != Integer.MIN_VALUE) restoreOutputPosition(lastRenderedBodyStart + block.displayedStart, fine, scroll);
+    }
+
     private void renderFinalBlocks() {
         pairedPunctuationNavigation.clear(); pairedPunctuationNavigation.putAll(pairedPunctuationOrders(allSentencesBlocks));
         currentClauseLinks.clear(); lastEditorSpannable = null; lastRenderedBodyStart = lastRenderedErrorsStart = lastRenderedErrorsEnd = -1;
@@ -9891,7 +10629,9 @@ public class MainActivity extends AppCompatActivity {
             for (TextBlock block : sentence) {
                 if (pendingMarker && documentIndex == 1) { appendDocumentMarker(fullMain, documentIndex); documentIndex++; pendingMarker = false; }
                 boolean error = isActiveCorrection(block); int physicalOrder=navOrder++; int order=pairedPunctuationNavigation.getOrDefault(block,physicalOrder);
-                int mainStart = fullMain.length(); fullMain.append(block.current); int[] mainRange = normalizedRange(mainStart, fullMain.length());
+                int mainStart = fullMain.length();
+                if (block.isMutable) block.displayedStart = mainStart;
+                fullMain.append(block.current); int[] mainRange = normalizedRange(mainStart, fullMain.length());
                 if (error) { relativeOffsets.put(block, mainStart); CorrectionNavSpan nav=new CorrectionNavSpan(order,block.current,block); mainNav.put(nav,mainStart); mainIdentity.put(block,nav); }
                 if (block.isMutable) fullMain.setSpan(createEditSpan(block), mainRange[0], mainRange[1], mainRange[2]);
                 if (block.current.contains("---------------------------------")) { appendDocumentMarker(fullMain, documentIndex); documentIndex++; }
@@ -9914,8 +10654,8 @@ public class MainActivity extends AppCompatActivity {
                         @Override public int getTargetOffset(Spanned text) { for (TextBlock block : group) { Integer offset = relativeOffsets.get(block); if (offset != null && isActiveCorrection(block)) return baseOffset[0] + offset; } return -1; }
                         @Override public void onClick(View view) {
                             TextView tv=(TextView)view;
-                            if(!(tv.getText() instanceof Spanned))return;
-                            Spanned text=(Spanned)tv.getText();
+                            if(!(TextLine.text(tv) instanceof Spanned))return;
+                            Spanned text=(Spanned)TextLine.text(tv);
                             for(TextBlock block:group){CorrectionNavSpan nav=mainIdentity.get(block);
                                 if(nav!=null&&isActiveCorrection(block)&&validNavSpan(text,nav)){navigateCorrectionTarget(tv,nav);return;}}
                         }
@@ -9941,7 +10681,7 @@ public class MainActivity extends AppCompatActivity {
             CorrectionNavSpan n=e.getKey();int a=baseOffset[0]+e.getValue();main.setSpan(n,a,a+n.expected.length(),n.expected.isEmpty()?Spanned.SPAN_MARK_POINT:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if(outputReturnTop!=null){outputReturnTop.clearNavFlash();outputReturnTop.invalidateNavCache();}
-        outputText.setText(main); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
+        outputText.showDocument(main, lastRenderedBodyStart); outputText.setMovementMethod(MyLinkMovementMethod.getInstance()); outputText.setHighlightColor(Color.TRANSPARENT);
         if(outputReturnTop!=null&&outputReturnTop.buttonVisible())outputReturnTop.group.post(outputReturnTop.refreshButtons);
     }
 
@@ -9991,8 +10731,8 @@ public class MainActivity extends AppCompatActivity {
                         }
                         @Override public void onClick(View view) {
                             TextView tv = (TextView) view;
-                            if (!(tv.getText() instanceof Spanned)) return;
-                            Spanned text = (Spanned) tv.getText();
+                            if (!(TextLine.text(tv) instanceof Spanned)) return;
+                            Spanned text = (Spanned) TextLine.text(tv);
                             for (TargetSpan target : link.targetSpans) { CorrectionNavSpan nav = editorIdentity.get(target);
                                 if (nav != null && validNavSpan(text, nav)) { navigateCorrectionTarget(tv, nav); return; } }
                         }
@@ -10899,7 +11639,7 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
 
                     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
                         <ScrollView android:id="@+id/scrollView" android:layout_width="match_parent" android:layout_height="match_parent" android:scrollbarSize="16dp" android:scrollbarThumbVertical="@drawable/scrollbar_thumb" android:fadeScrollbars="false">
-                            <TextView android:id="@+id/outputText" android:saveEnabled="false" android:importantForAutofill="no" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="15.5sp" android:background="@color/card_bg" android:padding="12dp" android:paddingEnd="30dp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
+                            <com.app.dedede.FlashTextView android:id="@+id/outputText" android:saveEnabled="false" android:importantForAutofill="no" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="15.5sp" android:background="@color/card_bg" android:padding="12dp" android:paddingEnd="30dp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
                     </FrameLayout>
@@ -10949,7 +11689,7 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                     <Button android:id="@+id/btnEditorClose" android:layout_width="50dp" android:layout_height="50dp" android:text="✕" android:textColor="#E53935" android:textSize="17sp" android:background="?android:attr/selectableItemBackgroundBorderless" android:focusable="false" android:padding="0dp"/>
                 </LinearLayout>
                 <ScrollView android:id="@+id/editorScrollView" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true" android:scrollbarSize="16dp" android:scrollbarThumbVertical="@drawable/scrollbar_thumb" android:fadeScrollbars="false">
-                    <EditText android:id="@+id/expandedEditText" android:saveEnabled="false" android:importantForAutofill="no" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="16dp" android:paddingEnd="36dp" android:gravity="top|start" android:background="@null" android:textSize="15sp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
+                    <com.app.dedede.FlashEditText android:id="@+id/expandedEditText" android:saveEnabled="false" android:importantForAutofill="no" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="16dp" android:paddingEnd="36dp" android:gravity="top|start" android:background="@null" android:textSize="15sp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
                 </ScrollView>
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
