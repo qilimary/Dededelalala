@@ -4381,7 +4381,7 @@ final class SegmentedText {
     }
 }
 
-// One interface for hit testing, precise target holes, scrolling and live preview
+// One interface for hit testing, precise target highlights, scrolling and live preview
 // anchors on either a native editor/layout or a piece of the result.
 final class TextLine {
     final Layout layout;
@@ -4436,10 +4436,10 @@ package com.app.dedede;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Rect;
-import android.graphics.Path;
+import android.graphics.Paint;
 import android.graphics.Region;
+import android.graphics.RegionIterator;
 import android.graphics.drawable.ColorDrawable;
-import android.os.Build;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
@@ -4469,22 +4469,55 @@ final class LineFlashTiming {
 }
 
 final class LineFlashDrawable extends ColorDrawable {
-    private final Path excluded;
+    static final int GREY = 0x609E9E9E, RED = 0x60F44336;
+
+    // The two colors partition the very same rectangle. Never paint one
+    // translucent color over the other, and never leave a hole below a glyph.
+    static final class Band {
+        final Rect bounds;
+        final Region red = new Region();
+        final int limit;
+        Band(int left, int top, int right, int bottom, int limit) {
+            bounds = new Rect(left, top, right, bottom);
+            this.limit = limit;
+        }
+        void addTarget(int left, int right) {
+            left = Math.max(bounds.left, left);
+            right = Math.min(limit, right);
+            if (left >= right) return;
+            // Keep the full-width band within the text content bounds.
+            bounds.right = Math.max(bounds.right, right);
+            red.op(new Rect(left, bounds.top, right, bounds.bottom), Region.Op.UNION);
+        }
+    }
+
+    private final ArrayList<Rect> greyRects = new ArrayList<>(), redRects = new ArrayList<>();
+    private final Paint paint = new Paint();
     private final long until;
-    LineFlashDrawable(Path excluded, long until) {
-        super(0x609E9E9E);
-        this.excluded = excluded;
+    LineFlashDrawable(ArrayList<Band> bands, long until) {
+        super(GREY);
         this.until = until;
+        Rect total = new Rect();
+        for (Band band : bands) {
+            total.union(band.bounds);
+            Region grey = new Region(band.bounds);
+            grey.op(band.red, Region.Op.DIFFERENCE);
+            appendRects(grey, greyRects);
+            appendRects(band.red, redRects);
+        }
+        setBounds(total);
+    }
+    private static void appendRects(Region region, ArrayList<Rect> out) {
+        RegionIterator iterator = new RegionIterator(region);
+        Rect rect = new Rect();
+        while (iterator.next(rect)) out.add(new Rect(rect));
     }
     @Override public void draw(Canvas canvas) {
         if (SystemClock.uptimeMillis() >= until) return;
-        if (excluded == null || excluded.isEmpty()) { super.draw(canvas); return; }
-        int save = canvas.save();
-        try {
-            if (Build.VERSION.SDK_INT >= 26) canvas.clipOutPath(excluded);
-            else canvas.clipPath(excluded, Region.Op.DIFFERENCE);
-            super.draw(canvas);
-        } finally { canvas.restoreToCount(save); }
+        paint.setColor(GREY);
+        for (Rect rect : greyRects) canvas.drawRect(rect, paint);
+        paint.setColor(RED);
+        for (Rect rect : redRects) canvas.drawRect(rect, paint);
     }
 }
 
@@ -6405,34 +6438,84 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static android.graphics.drawable.ColorDrawable showLineFlashOverlay(TextView tv, int offset, int targetLength, long until) {
+        return showLineFlashOverlay(tv, offset, targetLength, until, null);
+    }
+
+    private static android.graphics.drawable.ColorDrawable showLineFlashOverlay(TextView tv, int offset, int targetLength, long until, List<CorrectionNavSpan> group) {
         if (tv == null || android.os.SystemClock.uptimeMillis() >= until) return null;
         CharSequence text = TextLine.text(tv);
         if (text == null || text.length() == 0) return null;
-        int at = Math.max(0, Math.min(text.length(), offset));
-        TextLine row = TextLine.at(tv, at);
-        if (row == null) return null;
-        int top = tv.getTotalPaddingTop() + row.top();
-        int bottom = tv.getTotalPaddingTop() + row.bottom();
         int left = tv.getTotalPaddingLeft();
-        int right = Math.max(left, tv.getWidth() - tv.getTotalPaddingRight());
-        if (bottom <= top || right <= left) return null;
-        // Exclude the exact target range from the grey background, using the existing layout.
-        // A deletion has no glyph to exclude; preserve the usual full-line flash for it.
-        android.graphics.Path excluded = null;
-        int end = (int) Math.min((long) text.length(), (long) offset + Math.max(0, targetLength));
-        end = Math.min(end, row.visibleEnd());
-        if (offset >= 0 && offset < end && offset == at) {
-            excluded = new android.graphics.Path();
-            row.layout.getSelectionPath(offset - row.base, end - row.base, excluded);
-            excluded.offset(left, tv.getTotalPaddingTop() + row.dy);
+        int limit = Math.max(left, tv.getWidth() - tv.getTotalPaddingRight());
+        if (limit <= left) return null;
+        float density = tv.getResources().getDisplayMetrics().density;
+        int right = limit;
+        int bottomInset = Math.max(1, Math.round(2f * density));
+        int padTop = tv.getTotalPaddingTop();
+        ArrayList<int[]> ranges = new ArrayList<>();
+        if (group != null && text instanceof Spanned) {
+            Spanned sp = (Spanned) text;
+            for (CorrectionNavSpan nav : group) {
+                if (validNavSpan(sp, nav)) ranges.add(new int[]{sp.getSpanStart(nav), sp.getSpanEnd(nav)});
+            }
         }
-        android.graphics.drawable.ColorDrawable drawable = new LineFlashDrawable(excluded, until);
-        drawable.setBounds(left, top, right, bottom);
+        if (ranges.isEmpty()) {
+            int at = Math.max(0, Math.min(text.length(), offset));
+            int end = (int)Math.min((long)text.length(), (long)at + Math.max(0, targetLength));
+            ranges.add(new int[]{at, end});
+        }
+        // Layout earlier ranges first. A distant grouped mark can resolve an
+        // offscreen piece, but must not shift the coordinates of a later band.
+        ranges.sort(Comparator.comparingInt(r -> r[0]));
+        Map<Integer, LineFlashDrawable.Band> bands = new LinkedHashMap<>();
+        for (int[] range : ranges) {
+            int cursor = range[0], end = range[1];
+            do {
+                TextLine row = TextLine.at(tv, cursor);
+                if (row == null) break;
+                int key = row.start();
+                LineFlashDrawable.Band band = bands.get(key);
+                if (band == null) {
+                    int top = padTop + row.top();
+                    int bottom = padTop + row.bottom();
+                    if (bottom <= top) break;
+                    band = new LineFlashDrawable.Band(left, top, right,
+                            Math.max(top + 1, bottom - bottomInset), limit);
+                    bands.put(key, band);
+                }
+                int visibleEnd = Math.min(end, row.visibleEnd());
+                if (cursor < visibleEnd) {
+                    android.graphics.Path selection = new android.graphics.Path();
+                    row.layout.getSelectionPath(cursor - row.base, visibleEnd - row.base, selection);
+                    // Extract each visual interval (including bidirectional text),
+                    // then project it onto the entire band height. Selection paths
+                    // may omit line spacing, which used to leave a strip underneath.
+                    int clipLeft = Math.max(0, (int)Math.floor(row.layout.getLineLeft(row.line)));
+                    int clipRight = Math.min(limit - left, (int)Math.ceil(row.layout.getLineRight(row.line)));
+                    if (clipRight > clipLeft) {
+                        android.graphics.Region clip = new android.graphics.Region(clipLeft,
+                                row.layout.getLineTop(row.line), clipRight, row.layout.getLineBottom(row.line));
+                        android.graphics.Region selected = new android.graphics.Region();
+                        selected.setPath(selection, clip);
+                        android.graphics.RegionIterator it = new android.graphics.RegionIterator(selected);
+                        android.graphics.Rect rect = new android.graphics.Rect();
+                        while (it.next(rect)) band.addTarget(left + rect.left, left + rect.right);
+                    }
+                }
+                // Zero-length deletions still flash the grey line; no phantom glyph.
+                if (cursor == end) break;
+                int next = row.base + row.layout.getLineEnd(row.line);
+                if (next <= cursor || next >= end) break;
+                cursor = next;
+            } while (cursor < end);
+        }
+        if (bands.isEmpty() || android.os.SystemClock.uptimeMillis() >= until) return null;
+        android.graphics.drawable.ColorDrawable drawable = new LineFlashDrawable(new ArrayList<>(bands.values()), until);
         if (tv instanceof LineFlashHost) {
             ((LineFlashHost) tv).lineFlashLayer().add(tv, drawable);
         } else {
             tv.getOverlay().add(drawable);
-            tv.invalidate(left, top, right, bottom);
+            tv.invalidate(drawable.getBounds());
         }
         return drawable;
     }
@@ -6469,13 +6552,24 @@ public class MainActivity extends AppCompatActivity {
             final LineFlashTiming timing = new LineFlashTiming(text.length());
             final long started = android.os.SystemClock.uptimeMillis();
             final int length = flashTargetLength(text, offset);
+            final ArrayList<CorrectionNavSpan> flashGroup = new ArrayList<>();
+            if (text instanceof Spanned) {
+                Spanned sp = (Spanned) text;
+                CorrectionNavSpan target = null;
+                for (CorrectionNavSpan nav : sp.getSpans(offset, offset, CorrectionNavSpan.class)) {
+                    if (sp.getSpanStart(nav) == offset && validNavSpan(sp, nav)) { target = nav; break; }
+                }
+                if (target != null) {
+                    for (CorrectionNavSpan nav : navSpans(sp)) if (nav.order == target.order) flashGroup.add(nav);
+                }
+            }
             Runnable clear = () -> { clearLineFlashOverlay(textView, flash[0]); flash[0] = null; };
-            flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.on);
+            flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.on, flashGroup);
             AppExecutors.MAIN.postAtTime(clear, started + timing.on);
             AppExecutors.MAIN.postAtTime(() -> {
                 clear.run();
                 if (textView.isShown() && TextLine.text(textView) == text)
-                    flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.end());
+                    flash[0] = showLineFlashOverlay(textView, offset, length, started + timing.end(), flashGroup);
             }, started + timing.secondStart());
             AppExecutors.MAIN.postAtTime(clear, started + timing.end());
         } catch (Exception ignored) {}
@@ -8265,12 +8359,13 @@ public class MainActivity extends AppCompatActivity {
             if(root.getHeight()<=0)return;
             int inset=Math.max(body.getPaddingBottom(),Math.round(root.getHeight()*.02f));
             int available=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom();
-            int maxBottom=Math.max(0,available-dpPx(41f)-2*dpPx(42f));
+            int arrowSlot=dpPx(42f)+dpPx(3f);
+            int maxBottom=Math.max(0,available-dpPx(41f)-2*arrowSlot);
             // Lift both modes by half the measured 1.73% screen-height gap.
             int midpointLift=Math.round(root.getHeight()*.0086f);
             int bottom=Math.max(0,Math.min(maxBottom,Math.max(0,inset-root.getPaddingBottom())+midpointLift));
             // Preserve the circle centre even when the correction arrows are absent.
-            if(previous.getVisibility()!=View.VISIBLE)bottom+=dpPx(42f)-group.getPaddingBottom();
+            if(previous.getVisibility()!=View.VISIBLE)bottom+=arrowSlot-group.getPaddingBottom();
             if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
         }
         private ArrayList<CorrectionNavSpan> targets() {
@@ -8416,6 +8511,20 @@ public class MainActivity extends AppCompatActivity {
             locate.run(); tv.post(locate);
             if(editor){tv.postDelayed(locate,120);tv.postDelayed(locate,260);}
             final LineFlashTiming timing=new LineFlashTiming(snapshot.length());
+            // Reuse the navigation group: both punctuation marks remain independently
+            // editable, but their red flash is one visual event. No full text scan.
+            final ArrayList<CorrectionNavSpan> flashGroup = new ArrayList<>();
+            if (target != null) {
+                ArrayList<CorrectionNavSpan> list = targets();
+                int lo = 0, hi = list.size();
+                while (lo < hi) {
+                    int mid = (lo + hi) >>> 1;
+                    if (list.get(mid).order < target.order) lo = mid + 1; else hi = mid;
+                }
+                for (int i = lo; i < list.size() && list.get(i).order == target.order; i++)
+                    flashGroup.add(list.get(i));
+                if (flashGroup.isEmpty()) flashGroup.add(target);
+            }
             Runnable clear=()->{
                 if(token==flashGeneration){clearLineFlashOverlay(tv,navFlashDrawable);navFlashDrawable=null;}
             };
@@ -8424,12 +8533,12 @@ public class MainActivity extends AppCompatActivity {
                 long started=android.os.SystemClock.uptimeMillis();
                 int at=currentOffset.getAsInt();
                 int length=target==null?flashTargetLength(snapshot,at):target.expected.length();
-                navFlashDrawable=showLineFlashOverlay(tv,at,length,started+timing.on);
+                navFlashDrawable=showLineFlashOverlay(tv,at,length,started+timing.on,flashGroup);
                 AppExecutors.MAIN.postAtTime(clear,started+timing.on);
                 AppExecutors.MAIN.postAtTime(()->{
                     clear.run();
                     if(!valid.getAsBoolean())return;
-                    navFlashDrawable=showLineFlashOverlay(tv,currentOffset.getAsInt(),length,started+timing.end());
+                    navFlashDrawable=showLineFlashOverlay(tv,currentOffset.getAsInt(),length,started+timing.end(),flashGroup);
                 },started+timing.secondStart());
                 AppExecutors.MAIN.postAtTime(clear,started+timing.end());
             };
@@ -11655,9 +11764,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
         </LinearLayout>
 
         <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:layout_marginBottom="3dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
             <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:layout_marginTop="3dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
         </LinearLayout>
 
         <FrameLayout android:id="@+id/inputEditorOverlay" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/bg_color" android:visibility="gone" android:clickable="true" android:focusable="true" android:elevation="11dp">
@@ -11694,9 +11803,9 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
             </LinearLayout>
             <View android:id="@+id/editorScrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end" android:layout_marginTop="52dp"/>
             <LinearLayout android:id="@+id/editorCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+                <ImageButton android:id="@+id/btnEditorPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:layout_marginBottom="3dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
                 <ImageButton android:id="@+id/btnEditorReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
+                <ImageButton android:id="@+id/btnEditorNextError" android:layout_width="42dp" android:layout_height="42dp" android:layout_marginTop="3dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
             </LinearLayout>
         </FrameLayout>
     </FrameLayout>
