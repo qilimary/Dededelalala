@@ -3230,33 +3230,39 @@ public class FloatingService extends Service {
     }
 
     private void importFiles(ClipData files, int generation) {
-        StringBuilder combined = new StringBuilder();
+        String singleText = null;
+        StringBuilder combined = null;
         String failure = "";
         for (int i = 0; i < Math.min(files.getItemCount(), 20); i++) {
             if (destroyed || generation != importGeneration) return;
             android.net.Uri uri = files.getItemAt(i).getUri();
             if (uri == null) continue;
             String text = MainActivity.extractTextFromUriSync(this, uri, null);
-            if (text != null && !text.trim().isEmpty()) {
-                if (combined.length() > 0) combined.append("\n\n---------------------------------\n\n");
-                combined.append(text);
+            if (!MainActivity.isBlankText(text)) {
+                if (singleText == null && combined == null) { singleText = text; }
+                else {
+                    if (combined == null) { combined = new StringBuilder(singleText.length() + text.length() + 40); combined.append(singleText); singleText = null; }
+                    combined.append("\n\n---------------------------------\n\n").append(text);
+                }
             } else failure = MainActivity.getLastExtractError();
         }
-        String text = combined.toString(), detail = failure;
+        String text = combined != null ? combined.toString() : (singleText != null ? singleText : "");
+        combined = null; singleText = null;
+        final int symbolFlags = text.isEmpty() ? 0 : MainActivity.scanSymbolFlags(text);
+        String detail = failure;
         AppExecutors.MAIN.post(() -> {
             if (destroyed || generation != importGeneration) return;
             if (text.isEmpty()) {
                 AppToast.show(this, detail.isEmpty() ? "无法读取文件内容或内容为空" : "导入失败：" + detail, Toast.LENGTH_LONG);
                 return;
             }
-            MainActivity.checkAndPromptCleanup(this, text, cleaned -> {
+            MainActivity.checkAndPromptCleanup(this, text, symbolFlags, cleaned -> {
                 if (destroyed || generation != importGeneration) return;
                 currentHistoryFileId = null;
                 restoringFloatInput = true;
                 try { editFloatInput.setText(cleaned); } finally { restoringFloatInput = false; }
                 invalidateFloatResult();
                 publishFloatText(cleaned);
-                if (!cleaned.isEmpty() && !sp.getBoolean("is_fast_mode", false)) MainActivity.warmProEngineAsync(FloatingService.this);
                 saveHistory(cleaned, null);
                 AppToast.show(this, "导入成功", Toast.LENGTH_SHORT);
                 if (panelInput.getVisibility() != View.VISIBLE) { panelInput.setVisibility(View.VISIBLE); setFocusable(true); }
@@ -3323,7 +3329,6 @@ public class FloatingService extends Service {
                 if (!floatSyncDirty) floatDraftRevision = DraftSync.read(sp).revision;
                 floatSyncDirty = true;
                 invalidateFloatResult();
-                if (s.length() > 0 && !sp.getBoolean("is_fast_mode", false)) MainActivity.warmProEngineAsync(FloatingService.this);
                 AppExecutors.MAIN.removeCallbacks(syncTextRunnable);
                 AppExecutors.MAIN.postDelayed(syncTextRunnable, 400);
             }
@@ -3349,7 +3354,6 @@ public class FloatingService extends Service {
                     try { editFloatInput.setText(cleaned); } finally { restoringFloatInput = false; }
                     invalidateFloatResult();
                     publishFloatText(cleaned);
-                    if (!cleaned.isEmpty() && !sp.getBoolean("is_fast_mode", false)) MainActivity.warmProEngineAsync(FloatingService.this);
                     if (panelInput.getVisibility() != View.VISIBLE) { panelInput.setVisibility(View.VISIBLE); setFocusable(true); }
                 });
             }
@@ -3371,7 +3375,6 @@ public class FloatingService extends Service {
         });
         btnFloatSwitch.setOnClickListener(v -> {
             boolean fast = !sp.getBoolean("is_fast_mode", false); sp.edit().putBoolean("is_fast_mode", fast).apply(); showStatus(fast ? "已切换至极速模式" : "已切换至专业模式", true);
-            if (!fast && editFloatInput.length() > 0) MainActivity.warmProEngineAsync(FloatingService.this);
         });
 
         Runnable jumpToApp = () -> {
@@ -3484,7 +3487,7 @@ public class FloatingService extends Service {
             AppToast.show(this, "温度参数无效，已自动恢复为1.0（允许范围0.5～2.0）", Toast.LENGTH_LONG);
         }
         final float temperature = fast ? 1f : storedTemperature;
-        // 极速模式不使用模型；专业模式会在输入变动时预热，纠错结束后按使用间隔自适应保留30～120秒再释放。
+        // 极速模式不使用模型；专业模式仅在开始纠错时加载模型，纠错结束后按使用间隔自适应保留30～120秒再释放。
         float[] thDefaults = {0.74f, 0.74f, 0.75f, 0.75f, 0.78f};
         String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
         String[] thDefaultStrings = {"0.74", "0.74", "0.75", "0.75", "0.78"};
@@ -3786,7 +3789,7 @@ public final class HistoryStore {
     private HistoryStore() {}
 
     public static void save(Context context, SharedPreferences preferences, String text, String existingFileId, Callback callback) {
-        if (text == null || text.trim().isEmpty()) return;
+        if (MainActivity.isBlankText(text)) return;
         Context appContext = context.getApplicationContext();
         final long epoch = HISTORY_EPOCH.get();
         AppExecutors.HISTORY.execute(() -> {
@@ -3802,7 +3805,7 @@ public final class HistoryStore {
                         if (latest.optInt("textHash", Integer.MIN_VALUE) == hash && latest.optInt("textLength", length) == length) {
                             String candidateId = latest.optString("file", "");
                             File candidate = new File(new File(appContext.getFilesDir(), "history"), candidateId + ".txt");
-                            if (!candidateId.isEmpty() && text.equals(readUtf8(candidate))) {
+                            if (!candidateId.isEmpty() && fileEqualsUtf8(candidate, text)) {
                                 resolvedId = candidateId;
                                 String finalId = resolvedId;
                                 if (callback != null) AppExecutors.MAIN.post(() -> { if (epoch == HISTORY_EPOCH.get()) callback.onSaved(finalId); });
@@ -3858,23 +3861,22 @@ public final class HistoryStore {
         }
         AppExecutors.HISTORY.execute(() -> {
             if (epoch != HISTORY_EPOCH.get()) return;
-            String json = MainActivity.serializeBlocks(snapshot);
             synchronized (AppExecutors.HISTORY_LOCK) {
                 if (epoch != HISTORY_EPOCH.get()) return;
                 try {
                     File directory = new File(appContext.getFilesDir(), "history");
-                    if (!new File(directory, fileId + ".txt").isFile()) return;
+                    File currentTextFile = new File(directory, fileId + ".txt");
+                    if (!currentTextFile.isFile() || currentTextFile.length() == 0L) return;
                     if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("无法创建历史目录");
-                    writeUtf8Atomic(new File(directory, fileId + "_blocks.json"), json);
-
-                    String currentText = readUtf8(new File(directory, fileId + ".txt"));
-                    if (currentText.isEmpty()) return;
+                    File currentBlocksFile = new File(directory, fileId + "_blocks.json");
+                    writeBlocksAtomic(currentBlocksFile, snapshot);
 
                     SharedPreferences preferences = appContext.getSharedPreferences("DededeConfig", Context.MODE_PRIVATE);
                     JSONArray history = new JSONArray(preferences.getString("history_records", "[]"));
                     JSONArray deduplicated = new JSONArray();
-                    int currentHash = currentText.hashCode();
-                    int currentLength = currentText.length();
+                    int[] meta = fileTextMetadata(currentTextFile);
+                    int currentHash = meta[0], currentLength = meta[1];
+                    if (currentLength == 0) return;
                     boolean changed = false;
 
                     for (int i = 0; i < history.length(); i++) {
@@ -3889,14 +3891,14 @@ public final class HistoryStore {
                             continue;
                         }
 
-                        boolean sameTextMetadata =
-                                record.optInt("textHash", Integer.MIN_VALUE) == currentHash
-                                        && record.optInt("textLength", -1) == currentLength;
+                        boolean sameTextMetadata = currentLength >= 0
+                                && record.optInt("textHash", Integer.MIN_VALUE) == currentHash
+                                && record.optInt("textLength", -1) == currentLength;
 
                         if (sameTextMetadata && !otherId.isEmpty()) {
-                            String otherText = readUtf8(new File(directory, otherId + ".txt"));
-                            String otherBlocks = readUtf8(new File(directory, otherId + "_blocks.json"));
-                            if (currentText.equals(otherText) && json.equals(otherBlocks)) {
+                            File otherTextFile = new File(directory, otherId + ".txt");
+                            File otherBlocksFile = new File(directory, otherId + "_blocks.json");
+                            if (filesEqual(currentTextFile, otherTextFile) && filesEqual(currentBlocksFile, otherBlocksFile)) {
                                 deleteFiles(directory, otherId);
                                 changed = true;
                                 continue;
@@ -3991,6 +3993,67 @@ public final class HistoryStore {
         new File(directory, fileId + ".txt").delete();
         new File(directory, fileId + "_blocks.json").delete();
         new File(directory, fileId + "_manual.json").delete();
+    }
+
+    private static boolean fileEqualsUtf8(File file, String text) {
+        if (file == null || !file.isFile() || text == null) return false;
+        long bytes = file.length();
+        if (bytes < text.length() || bytes > text.length() * 4L) return false;
+        try (java.io.InputStreamReader reader = new java.io.InputStreamReader(new java.io.BufferedInputStream(new FileInputStream(file), 32768), StandardCharsets.UTF_8)) {
+            char[] buf = new char[16384];
+            int pos = 0, total = text.length(), n;
+            while ((n = reader.read(buf)) != -1) {
+                if (pos + n > total) return false;
+                for (int i = 0; i < n; i++) if (buf[i] != text.charAt(pos + i)) return false;
+                pos += n;
+            }
+            return pos == total;
+        } catch (Exception ignored) { return false; }
+    }
+
+    private static boolean filesEqual(File a, File b) {
+        if (a == null || b == null || !a.isFile() || !b.isFile()) return false;
+        if (a.length() != b.length()) return false;
+        try (FileInputStream inA = new FileInputStream(a); FileInputStream inB = new FileInputStream(b)) {
+            byte[] bufA = new byte[16384], bufB = new byte[16384];
+            while (true) {
+                int nA = inA.read(bufA);
+                if (nA == -1) return inB.read() == -1;
+                int offset = 0;
+                while (offset < nA) {
+                    int nB = inB.read(bufB, offset, nA - offset);
+                    if (nB < 0) return false;
+                    offset += nB;
+                }
+                for (int i = 0; i < nA; i++) if (bufA[i] != bufB[i]) return false;
+            }
+        } catch (Exception ignored) { return false; }
+    }
+
+    private static void writeBlocksAtomic(File target, List<List<MainActivity.TextBlock>> blocks) throws Exception {
+        File temporary = new File(target.getAbsolutePath() + ".tmp");
+        try (FileOutputStream output = new FileOutputStream(temporary);
+             java.io.BufferedWriter writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(output, StandardCharsets.UTF_8), 32768)) {
+            MainActivity.writeBlocksJson(blocks, writer); writer.flush(); output.getFD().sync();
+        }
+        try {
+            android.system.Os.rename(temporary.getAbsolutePath(), target.getAbsolutePath());
+        } catch (Exception exception) {
+            temporary.delete();
+            throw exception;
+        }
+    }
+
+    private static int[] fileTextMetadata(File file) throws IOException {
+        int hash = 0, length = 0;
+        try (java.io.Reader reader = new java.io.InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
+            char[] buf = new char[16384]; int n;
+            while ((n = reader.read(buf)) != -1) {
+                for (int i = 0; i < n; i++) hash = 31 * hash + buf[i];
+                length += n;
+            }
+        }
+        return new int[]{hash, length};
     }
 
     private static void writeUtf8Atomic(File target, String content) throws Exception {
@@ -4186,15 +4249,15 @@ final class SegmentedText {
         rtl = view.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL;
         // One linear pass for boundaries and approximate offscreen heights.
         // No spans, HTML, layout objects or copies of offscreen paragraphs are built.
-        String plain = source.toString();
-        int[] positions = new int[8 + plain.length() / (PIECE / 2)];
+        final int totalLen = source.length();
+        int[] positions = new int[8 + totalLen / (PIECE / 2)];
         int size = 0;
-        for (int p = 0; p < plain.length();) {
+        for (int p = 0; p < totalLen;) {
             if (size == positions.length - 1) positions = Arrays.copyOf(positions, size * 2 + 2);
             positions[size++] = p;
-            p = boundary(plain, source, p);
+            p = boundary(source, p);
         }
-        positions[size] = plain.length();
+        positions[size] = totalLen;
         starts = Arrays.copyOf(positions, size + 1);
         tops = new int[size + 1];
         exact = new boolean[size];
@@ -4203,7 +4266,7 @@ final class SegmentedText {
         for (int i = 0; i < size; i++) {
             int lines = 0, used = 0;
             for (int p = starts[i]; p < starts[i + 1]; p++) {
-                char ch = plain.charAt(p);
+                char ch = source.charAt(p);
                 if (ch == '\n') { lines++; used = 0; continue; }
                 int cells = ch < 128 ? 1 : 2;
                 if (used + cells > cols) { lines++; used = 0; }
@@ -4224,24 +4287,24 @@ final class SegmentedText {
                 && rtl == (view.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
     }
 
-    private static int boundary(String plain, CharSequence text, int begin) {
-        final int end = plain.length(), stop = Math.min(end, begin + PIECE);
+    private static int boundary(CharSequence text, int begin) {
+        final int end = text.length(), stop = Math.min(end, begin + PIECE);
         if (stop == end) return end;
         int cut = stop;
         int floor = begin + PIECE / 2;
-        while (cut > floor && plain.charAt(cut - 1) != '\n') cut--;
-        if (cut == floor && plain.charAt(cut - 1) != '\n') {
+        while (cut > floor && text.charAt(cut - 1) != '\n') cut--;
+        if (cut == floor && text.charAt(cut - 1) != '\n') {
             cut = stop;
             // A chapter with no newlines is still bounded. Use an ICU character
             // boundary (including surrogate pairs, combining marks and ZWJ).
             int low = Math.max(begin, stop - 128), high = Math.min(end, stop + 128);
-            if (Character.isLowSurrogate(plain.charAt(low))) low--;
+            if (low > 0 && Character.isLowSurrogate(text.charAt(low))) low--;
             android.icu.text.BreakIterator it = android.icu.text.BreakIterator.getCharacterInstance(Locale.ROOT);
-            it.setText(plain.substring(low, high));
+            it.setText(text.subSequence(low, high).toString());
             int safe = it.preceding(stop - low + 1);
             if (safe > 0) cut = low + safe;
             else {
-                it.setText(plain);
+                it.setText(text.toString());
                 int next = it.following(stop);
                 cut = next < 0 ? end : next;
             }
@@ -4256,8 +4319,8 @@ final class SegmentedText {
                     if (sp.getSpanStart(s) < cut) cut = Math.max(cut, sp.getSpanEnd(s));
                 }
                 if (before == cut) break;
-                if (cut < end && Character.isLowSurrogate(plain.charAt(cut))) cut++;
-                if (cut < end && plain.charAt(cut - 1) == '\r' && plain.charAt(cut) == '\n') cut++;
+                if (cut < end && Character.isLowSurrogate(text.charAt(cut))) cut++;
+                if (cut < end && text.charAt(cut - 1) == '\r' && text.charAt(cut) == '\n') cut++;
             }
         }
         return cut;
@@ -4878,12 +4941,11 @@ public class MainActivity extends AppCompatActivity {
     private static final Object PRO_MODEL_LOCK = new Object();
     private static final Handler PRO_MODEL_HANDLER = new Handler(Looper.getMainLooper());
     private static final IdlePolicy PRO_IDLE = new IdlePolicy();
-    private static final AtomicBoolean proWarmQueued = new AtomicBoolean();
     private static SharedPreferences proIdlePreferences;
     private static long proIdleLastSave;
     // This lock only guards a few scalar values. No model work or disk IO runs inside it.
     // Adaptive learning is based strictly on: previous correction finished -> next correction started.
-    // Typing/prewarm activity may keep the model alive, but never becomes a learning sample.
+    // Model activity keeps the model alive; only correction intervals are learning samples.
     static final class IdlePolicy {
         static final long MIN_MS = 30_000L, MAX_MS = 120_000L;
         private long timeout = 60_000L, lastActivity, lastCorrectionFinished;
@@ -5007,6 +5069,28 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
+    static boolean isBlankText(CharSequence text) {
+        if (text == null) return true;
+        for (int i = 0, len = text.length(); i < len; i++) {
+            if (text.charAt(i) > ' ') return false;
+        }
+        return true;
+    }
+
+    static int scanSymbolFlags(CharSequence text) {
+        if (text == null) return 0;
+        int stars = 0, hashes = 0, dashes = 0;
+        for (int i = 0, len = text.length(); i < len; i++) {
+            char c = text.charAt(i);
+            if (c == '*') { if (stars < 4) stars++; }
+            else if (c == '#') { if (hashes < 4) hashes++; }
+            else if (c == '-') { if (dashes < 4) dashes++; }
+            else continue;
+            if (stars >= 4 && hashes >= 4 && dashes >= 4) break;
+        }
+        return (stars >= 4 ? 1 : 0) | (hashes >= 4 ? 2 : 0) | (dashes >= 4 ? 4 : 0);
+    }
+
     static void configureLargeTextView(TextView view) {
         if (view == null) return;
         view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
@@ -5019,12 +5103,14 @@ public class MainActivity extends AppCompatActivity {
 
     public static void checkAndPromptCleanup(Context context, String text, TextCleanCallback callback) {
         if (isCleanDialogOpen || text == null || text.isEmpty()) { if (callback != null) callback.onCleaned(text); return; }
-        int stars = 0, hashes = 0, dashes = 0;
-        for (int i = 0; i < text.length(); i++) { char c = text.charAt(i); if (c == '*') stars++; else if (c == '#') hashes++; else if (c == '-') dashes++; }
-        if (stars < 4 && hashes < 4 && dashes < 4) { if (callback != null) callback.onCleaned(text); return; }
+        checkAndPromptCleanup(context, text, scanSymbolFlags(text), callback);
+    }
+
+    public static void checkAndPromptCleanup(Context context, String text, int symbolFlags, TextCleanCallback callback) {
+        if (isCleanDialogOpen || text == null || text.isEmpty() || symbolFlags == 0) { if (callback != null) callback.onCleaned(text); return; }
         isCleanDialogOpen = true; SymbolCleanActivity.callback = callback;
         SymbolCleanActivity.pendingText = text;
-        Intent intent = new Intent(context, SymbolCleanActivity.class); intent.putExtra("star", stars >= 4); intent.putExtra("hash", hashes >= 4); intent.putExtra("dash", dashes >= 4); intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Intent intent = new Intent(context, SymbolCleanActivity.class); intent.putExtra("star", (symbolFlags & 1) != 0); intent.putExtra("hash", (symbolFlags & 2) != 0); intent.putExtra("dash", (symbolFlags & 4) != 0); intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try {
             context.startActivity(intent);
         } catch (RuntimeException error) {
@@ -6241,9 +6327,29 @@ public class MainActivity extends AppCompatActivity {
         out.append('"');
     }
 
-    public static String serializeBlocks(List<List<TextBlock>> blocks) {
-        if (blocks == null || blocks.isEmpty()) return "[]";
-        StringBuilder out = new StringBuilder(Math.max(256, blocks.size() * 64));
+    private static void appendJsonString(Appendable out, String value) throws IOException {
+        if (value == null) value = "";
+        out.append('"');
+        for (int i = 0, len = value.length(); i < len; i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) out.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    else out.append(c);
+            }
+        }
+        out.append('"');
+    }
+
+    public static void writeBlocksJson(List<List<TextBlock>> blocks, Appendable out) throws IOException {
+        if (blocks == null || blocks.isEmpty()) { out.append("[]"); return; }
         out.append('[');
         for (int i = 0; i < blocks.size(); i++) {
             if (i > 0) out.append(',');
@@ -6255,12 +6361,12 @@ public class MainActivity extends AppCompatActivity {
                 out.append("{\"o\":"); appendJsonString(out, block.original);
                 out.append(",\"c\":"); appendJsonString(out, block.current);
                 out.append(",\"mc\":"); appendJsonString(out, block.modelCorrected);
-                out.append(",\"m\":").append(block.isMutable);
-                out.append(",\"f\":").append(Float.isFinite(block.conf) ? block.conf : 0f);
-                out.append(",\"t\":").append(block.type);
-                out.append(",\"u\":").append(block.userModified);
+                out.append(",\"m\":").append(Boolean.toString(block.isMutable));
+                out.append(",\"f\":").append(Float.toString(Float.isFinite(block.conf) ? block.conf : 0f));
+                out.append(",\"t\":").append(Integer.toString(block.type));
+                out.append(",\"u\":").append(Boolean.toString(block.userModified));
                 if (block.reviewed) out.append(",\"reviewed\":true");
-                if (block.reviewNumber > 0) out.append(",\"rn\":").append(block.reviewNumber);
+                if (block.reviewNumber > 0) out.append(",\"rn\":").append(Integer.toString(block.reviewNumber));
                 if (block.exp != null && !block.exp.isEmpty()) { out.append(",\"exp\":"); appendJsonString(out, block.exp); }
                 if (block.restoreGroup != null && !block.restoreGroup.isEmpty()) { out.append(",\"rg\":"); appendJsonString(out, block.restoreGroup); }
                 if (block.whitelistSource != null && !block.whitelistSource.isEmpty()) { out.append(",\"ws\":"); appendJsonString(out, block.whitelistSource); }
@@ -6269,6 +6375,12 @@ public class MainActivity extends AppCompatActivity {
             out.append(']');
         }
         out.append(']');
+    }
+
+    public static String serializeBlocks(List<List<TextBlock>> blocks) {
+        if (blocks == null || blocks.isEmpty()) return "[]";
+        StringBuilder out = new StringBuilder(Math.max(256, blocks.size() * 64));
+        try { writeBlocksJson(blocks, out); } catch (IOException ignored) {}
         return out.toString();
     }
 
@@ -6790,19 +6902,19 @@ public class MainActivity extends AppCompatActivity {
                 synchronized (OCR_LOCK) {
                 bitmap = decodeBitmapFromUri(context, uri);
                 String result = performOcrOnBitmap(bitmap, context, callback);
-                if (result == null || result.trim().isEmpty()) lastExtractError.set("图片读取成功，但没有识别到文字");
+                if (isBlankText(result)) lastExtractError.set("图片读取成功，但没有识别到文字");
                 return result == null ? "" : result;
                 }
             }
             if ((name != null && name.endsWith(".pdf")) || "application/pdf".equals(mime)) {
                 synchronized (OCR_LOCK) {
                 String result = performOcrOnPdf(uri, context, callback);
-                if (result == null || result.trim().isEmpty()) lastExtractError.set("PDF读取成功，但没有识别到文字");
+                if (isBlankText(result)) lastExtractError.set("PDF读取成功，但没有识别到文字");
                 return result == null ? "" : result;
                 }
             }
             String result = extractTextFromUri(context, uri);
-            if (result == null || result.trim().isEmpty()) lastExtractError.set("文件内容为空或格式不受支持");
+            if (isBlankText(result)) lastExtractError.set("文件内容为空或格式不受支持");
             return result == null ? "" : result;
         } catch (Throwable throwable) {
             if (throwable instanceof ThreadDeath) throw (ThreadDeath) throwable;
@@ -7065,64 +7177,164 @@ public class MainActivity extends AppCompatActivity {
 
     public static boolean isChinese(char c) { return c >= '\u4e00' && c <= '\u9fa5'; }
 
+    private static final class NonClosingInputStream extends java.io.FilterInputStream {
+        NonClosingInputStream(InputStream in) { super(in); }
+        @Override public void close() {}
+    }
+
+    private static int estimateInitialChars(Context context, android.net.Uri uri) {
+        try (android.content.res.AssetFileDescriptor afd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            long len = afd == null ? -1L : afd.getLength();
+            if (len > 0L) {
+                long est = Math.min(len, 4L * 1024L * 1024L);
+                return (int) Math.max(1024L, est / 2L);
+            }
+        } catch (Exception ignored) {}
+        return 4096;
+    }
+
+    private static String readStreamNormalized(InputStream input, java.nio.charset.CharsetDecoder decoder, int initialCapacity) throws IOException {
+        StringBuilder sb = new StringBuilder(Math.max(1024, initialCapacity));
+        java.io.InputStreamReader reader = new java.io.InputStreamReader(input, decoder);
+        char[] buf = new char[16384];
+        boolean pendingCr = false;
+        int n;
+        while ((n = reader.read(buf)) != -1) {
+            int start = 0;
+            for (int i = 0; i < n; i++) {
+                char c = buf[i];
+                if (pendingCr) {
+                    pendingCr = false;
+                    if (c == '\n') { start = i + 1; continue; }
+                }
+                if (c == '\r') {
+                    if (i > start) sb.append(buf, start, i - start);
+                    sb.append('\n');
+                    start = i + 1;
+                    pendingCr = true;
+                }
+            }
+            if (n > start) sb.append(buf, start, n - start);
+        }
+        return sb.toString();
+    }
+
+    private static String streamTextWithCharset(Context context, android.net.Uri uri, java.nio.charset.Charset charset, int skipBytes, boolean strict, int initialCapacity) throws IOException {
+        try (InputStream raw = context.getContentResolver().openInputStream(uri)) {
+            if (raw == null) return "";
+            java.io.BufferedInputStream buffered = new java.io.BufferedInputStream(raw, 32768);
+            int skipped = 0;
+            while (skipped < skipBytes) {
+                int b = buffered.read();
+                if (b < 0) return "";
+                skipped++;
+            }
+            java.nio.charset.CharsetDecoder decoder = charset.newDecoder();
+            if (strict) {
+                decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            } else {
+                decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE);
+            }
+            return readStreamNormalized(buffered, decoder, initialCapacity);
+        }
+    }
+
     public static String extractTextFromUri(Context context, android.net.Uri uri) {
         String name = getFileName(context, uri), mime = context.getContentResolver().getType(uri); String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         try {
             if (lower.endsWith(".docx") || "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime)) return extractDocx(context, uri);
             if (lower.endsWith(".pptx") || "application/vnd.openxmlformats-officedocument.presentationml.presentation".equals(mime)) return extractPptx(context, uri);
-            try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-                if (input == null) return "";
-                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                byte[] chunk = new byte[8192]; int read;
-                while ((read = input.read(chunk)) != -1) buffer.write(chunk, 0, read);
-                byte[] bytes = buffer.toByteArray();
-                if (bytes.length == 0) return "";
-                String decoded;
-                if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
-                    decoded = new String(bytes, 3, bytes.length - 3, StandardCharsets.UTF_8);
-                } else if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
-                    decoded = new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
-                } else if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF) {
-                    decoded = new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE);
-                } else {
-                    try {
-                        decoded = StandardCharsets.UTF_8.newDecoder()
-                                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-                                .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-                    } catch (java.nio.charset.CharacterCodingException ignored) {
-                        try { decoded = new String(bytes, java.nio.charset.Charset.forName("GB18030")); }
-                        catch (Exception fallback) { decoded = new String(bytes, StandardCharsets.UTF_8); }
-                    }
+            int initialCapacity = estimateInitialChars(context, uri);
+            try (InputStream raw = context.getContentResolver().openInputStream(uri)) {
+                if (raw == null) return "";
+                java.io.BufferedInputStream buffered = new java.io.BufferedInputStream(raw, 32768);
+                buffered.mark(4);
+                byte[] bom = new byte[3];
+                int bomLen = 0;
+                while (bomLen < 3) {
+                    int r = buffered.read(bom, bomLen, 3 - bomLen);
+                    if (r < 0) break;
+                    bomLen += r;
                 }
-                return decoded.indexOf('\r') < 0 ? decoded : decoded.replace("\r\n", "\n").replace('\r', '\n');
+                if (bomLen == 0) return "";
+                if (bomLen >= 3 && (bom[0] & 0xFF) == 0xEF && (bom[1] & 0xFF) == 0xBB && (bom[2] & 0xFF) == 0xBF) {
+                    return readStreamNormalized(buffered, StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE), initialCapacity);
+                } else if (bomLen >= 2 && (bom[0] & 0xFF) == 0xFF && (bom[1] & 0xFF) == 0xFE) {
+                    buffered.reset();
+                    buffered.read(); buffered.read();
+                    return readStreamNormalized(buffered, StandardCharsets.UTF_16LE.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE), initialCapacity);
+                } else if (bomLen >= 2 && (bom[0] & 0xFF) == 0xFE && (bom[1] & 0xFF) == 0xFF) {
+                    buffered.reset();
+                    buffered.read(); buffered.read();
+                    return readStreamNormalized(buffered, StandardCharsets.UTF_16BE.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE), initialCapacity);
+                }
+                buffered.reset();
+                try {
+                    return readStreamNormalized(buffered, StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT), initialCapacity);
+                } catch (java.nio.charset.CharacterCodingException ignored) {}
             }
+            try { return streamTextWithCharset(context, uri, java.nio.charset.Charset.forName("GB18030"), 0, false, initialCapacity); }
+            catch (Exception fallback) { return streamTextWithCharset(context, uri, StandardCharsets.UTF_8, 0, false, initialCapacity); }
         } catch (Exception exception) { exception.printStackTrace(); return ""; }
     }
 
     private static String extractDocx(Context context, android.net.Uri uri) throws Exception {
         InputStream raw = context.getContentResolver().openInputStream(uri);
         if (raw == null) return "";
-        String xml = null;
-        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(raw)) {
-            java.util.zip.ZipEntry entry; byte[] buffer = new byte[8192];
-            while ((entry = zip.getNextEntry()) != null) if ("word/document.xml".equals(entry.getName())) {
-                ByteArrayOutputStream output = new ByteArrayOutputStream(); int read; while ((read = zip.read(buffer)) != -1) output.write(buffer, 0, read); xml = output.toString(StandardCharsets.UTF_8.name()); break;
+        StringBuilder result = new StringBuilder();
+        boolean found = false, parseFailed = false;
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(raw, 32768))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if ("word/document.xml".equals(entry.getName())) {
+                    found = true;
+                    try {
+                        org.xmlpull.v1.XmlPullParser parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser();
+                        parser.setInput(new java.io.InputStreamReader(new NonClosingInputStream(zip), StandardCharsets.UTF_8));
+                        boolean inText = false;
+                        for (int event = parser.getEventType(); event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; event = parser.next()) {
+                            String tag = parser.getName();
+                            if (event == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                                if ("t".equals(tag) || "w:t".equals(tag)) inText = true;
+                                else if ("br".equals(tag) || "w:br".equals(tag)) result.append('\n');
+                                else if ("tab".equals(tag) || "w:tab".equals(tag)) result.append('\t');
+                            } else if (event == org.xmlpull.v1.XmlPullParser.TEXT && inText) result.append(parser.getText());
+                            else if (event == org.xmlpull.v1.XmlPullParser.END_TAG) { if ("t".equals(tag) || "w:t".equals(tag)) inText = false; else if ("p".equals(tag) || "w:p".equals(tag)) result.append('\n'); }
+                        }
+                    } catch (Exception ignored) { parseFailed = true; }
+                    break;
+                }
             }
         }
-        if (xml == null) return ""; StringBuilder result = new StringBuilder();
-        try {
-            org.xmlpull.v1.XmlPullParser parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser(); parser.setInput(new java.io.StringReader(xml)); boolean inText = false;
-            for (int event = parser.getEventType(); event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; event = parser.next()) {
-                String tag = parser.getName();
-                if (event == org.xmlpull.v1.XmlPullParser.START_TAG) {
-                    if ("t".equals(tag) || "w:t".equals(tag)) inText = true;
-                    else if ("br".equals(tag) || "w:br".equals(tag)) result.append('\n');
-                    else if ("tab".equals(tag) || "w:tab".equals(tag)) result.append('\t');
-                } else if (event == org.xmlpull.v1.XmlPullParser.TEXT && inText) result.append(parser.getText());
-                else if (event == org.xmlpull.v1.XmlPullParser.END_TAG) { if ("t".equals(tag) || "w:t".equals(tag)) inText = false; else if ("p".equals(tag) || "w:p".equals(tag)) result.append('\n'); }
+        if (!found) return "";
+        if (parseFailed) {
+            result.setLength(0);
+            InputStream retry = context.getContentResolver().openInputStream(uri);
+            if (retry == null) return "";
+            String xml = null;
+            try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(retry, 32768))) {
+                java.util.zip.ZipEntry entry; byte[] buffer = new byte[16384];
+                while ((entry = zip.getNextEntry()) != null) if ("word/document.xml".equals(entry.getName())) {
+                    ByteArrayOutputStream output = new ByteArrayOutputStream(); int read;
+                    while ((read = zip.read(buffer)) != -1) output.write(buffer, 0, read);
+                    xml = output.toString(StandardCharsets.UTF_8.name()); break;
+                }
             }
-        } catch (Exception ignored) { result.setLength(0); Matcher matcher = WORD_TEXT_PATTERN.matcher(xml); while (matcher.find()) result.append(matcher.group(1)); return decodeXmlEntities(result.toString()); }
+            if (xml == null) return "";
+            Matcher matcher = WORD_TEXT_PATTERN.matcher(xml);
+            while (matcher.find()) result.append(matcher.group(1));
+            return decodeXmlEntities(result.toString());
+        }
         return result.toString();
     }
 
@@ -7130,8 +7342,10 @@ public class MainActivity extends AppCompatActivity {
         InputStream raw = context.getContentResolver().openInputStream(uri);
         if (raw == null) return "";
         java.util.TreeMap<Integer, String> slides = new java.util.TreeMap<>();
-        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(raw)) {
-            java.util.zip.ZipEntry entry; byte[] buffer = new byte[8192];
+        java.util.List<Integer> failedSlides = new ArrayList<>();
+        org.xmlpull.v1.XmlPullParserFactory factory = org.xmlpull.v1.XmlPullParserFactory.newInstance();
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(raw, 32768))) {
+            java.util.zip.ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 String name = entry.getName();
                 if (!name.startsWith("ppt/slides/slide") || !name.endsWith(".xml")) continue;
@@ -7139,13 +7353,10 @@ public class MainActivity extends AppCompatActivity {
                 if (numText.isEmpty()) continue;
                 int slideIndex;
                 try { slideIndex = Integer.parseInt(numText); } catch (NumberFormatException ignored) { continue; }
-                ByteArrayOutputStream output = new ByteArrayOutputStream(); int read;
-                while ((read = zip.read(buffer)) != -1) output.write(buffer, 0, read);
-                String xml = output.toString(StandardCharsets.UTF_8.name());
                 StringBuilder slide = new StringBuilder();
                 try {
-                    org.xmlpull.v1.XmlPullParser parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser();
-                    parser.setInput(new java.io.StringReader(xml));
+                    org.xmlpull.v1.XmlPullParser parser = factory.newPullParser();
+                    parser.setInput(new java.io.InputStreamReader(new NonClosingInputStream(zip), StandardCharsets.UTF_8));
                     boolean inText = false, paragraphHasText = false;
                     for (int event = parser.getEventType(); event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; event = parser.next()) {
                         String tag = parser.getName();
@@ -7160,16 +7371,36 @@ public class MainActivity extends AppCompatActivity {
                             else if (("p".equals(tag) || "a:p".equals(tag)) && paragraphHasText) { slide.append('\n'); paragraphHasText = false; }
                         }
                     }
+                    String slideText = slide.toString().trim();
+                    if (!slideText.isEmpty()) slides.put(slideIndex, slideText);
                 } catch (Exception ignored) {
-                    slide.setLength(0);
-                    Matcher matcher = PPT_TEXT_PATTERN.matcher(xml);
-                    while (matcher.find()) slide.append(matcher.group(1));
-                    String decoded = decodeXmlEntities(slide.toString());
-                    slide.setLength(0);
-                    slide.append(decoded);
+                    failedSlides.add(slideIndex);
                 }
-                String slideText = slide.toString().trim();
-                if (!slideText.isEmpty()) slides.put(slideIndex, slideText);
+            }
+        }
+        if (!failedSlides.isEmpty()) {
+            java.util.Set<Integer> retrySet = new java.util.HashSet<>(failedSlides);
+            InputStream retry = context.getContentResolver().openInputStream(uri);
+            if (retry != null) {
+                try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(retry, 32768))) {
+                    java.util.zip.ZipEntry entry; byte[] buffer = new byte[16384];
+                    while ((entry = zip.getNextEntry()) != null) {
+                        String name = entry.getName();
+                        if (!name.startsWith("ppt/slides/slide") || !name.endsWith(".xml")) continue;
+                        String numText = name.substring("ppt/slides/slide".length(), name.length() - 4);
+                        int slideIndex;
+                        try { slideIndex = Integer.parseInt(numText); } catch (NumberFormatException ignored) { continue; }
+                        if (!retrySet.contains(slideIndex)) continue;
+                        ByteArrayOutputStream output = new ByteArrayOutputStream(); int read;
+                        while ((read = zip.read(buffer)) != -1) output.write(buffer, 0, read);
+                        String xml = output.toString(StandardCharsets.UTF_8.name());
+                        StringBuilder slide = new StringBuilder();
+                        Matcher matcher = PPT_TEXT_PATTERN.matcher(xml);
+                        while (matcher.find()) slide.append(matcher.group(1));
+                        String slideText = decodeXmlEntities(slide.toString()).trim();
+                        if (!slideText.isEmpty()) slides.put(slideIndex, slideText);
+                    }
+                }
             }
         }
         StringBuilder result = new StringBuilder();
@@ -7853,7 +8084,6 @@ public class MainActivity extends AppCompatActivity {
             currentIsFast = checkedId == R.id.rbFast;
             sp.edit().putBoolean("is_fast_mode", currentIsFast).apply();
             loadSettings(currentIsFast);
-            if (!currentIsFast && inputText.length() > 0) warmProEngineAsync(this);
         });
         if (savedInstanceState == null) restoreScreenState(null); else restoreScreenState(savedInstanceState);
         if (savedInstanceState == null) handleIntent(getIntent());
@@ -9424,7 +9654,6 @@ public class MainActivity extends AppCompatActivity {
                 updateInputEditorWordCount();
                 inputEditorSyncDirty = true;
                 inputSyncHandler.removeCallbacks(inputEditorSync); inputSyncHandler.postDelayed(inputEditorSync, 400);
-                if (editable.length() > 0 && !currentIsFast) warmProEngineAsync(MainActivity.this);
             }
         });
         done.setOnClickListener(v -> closeInputEditor(true));
@@ -9510,6 +9739,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean suppressSymbolCleanup;
+    private int precomputedInputWordCount = -1;
 
     private void invalidateDisplayedResultForInputChange() { invalidateDisplayedResultForInputChange(inputText.getText()); }
     private void invalidateDisplayedResultForInputChange(CharSequence nextText) {
@@ -9539,15 +9769,20 @@ public class MainActivity extends AppCompatActivity {
             };
 
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-                removedCount = countLettersOrDigits(s, start, start + count);
+                removedCount = precomputedInputWordCount >= 0 && start == 0 && count == s.length() ? 0 : countLettersOrDigits(s, start, start + count);
                 removedText = (count == 0 || suppressSymbolCleanup) ? "" : s.subSequence(start, start + count).toString();
             }
 
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 actualChange = suppressSymbolCleanup ? true : DraftSync.contentChanged(removedText, s, start, count);
                 removedText = "";
-                int addedCount = countLettersOrDigits(s, start, start + count);
-                visibleCount = Math.max(0, visibleCount - removedCount + addedCount);
+                if (precomputedInputWordCount >= 0) {
+                    visibleCount = start == 0 && count == s.length() ? precomputedInputWordCount : countLettersOrDigits(s, 0, s.length());
+                    precomputedInputWordCount = -1;
+                } else {
+                    int addedCount = countLettersOrDigits(s, start, start + count);
+                    visibleCount = Math.max(0, visibleCount - removedCount + addedCount);
+                }
                 if (actualChange && count > 2 && !isRestoringHistory && !isCleanDialogOpen && !suppressSymbolCleanup) {
                     if (hasSymbolBurst(s, start, start + count)) AppExecutors.MAIN.post(() -> checkAndPromptCleanup(MainActivity.this, inputText.getText().toString(), cleaned -> {
                         if (!android.text.TextUtils.equals(cleaned, inputText.getText())) {
@@ -9567,7 +9802,6 @@ public class MainActivity extends AppCompatActivity {
                 if (!changed) return;
                 cancelImport();
                 if (!isRestoringHistory) invalidateDisplayedResultForInputChange(editable);
-                if (editable.length() > 0 && !currentIsFast) warmProEngineAsync(MainActivity.this);
                 tvWordCount.setText(visibleCount + " 字");
                 // The external draft already lives in DraftSync; never republish an old copy later.
                 if (applyingExternalDraft || suppressSymbolCleanup) return;
@@ -9593,19 +9827,6 @@ public class MainActivity extends AppCompatActivity {
     private static void scheduleProEngineReleaseLocked() {
         PRO_MODEL_HANDLER.removeCallbacks(PRO_MODEL_RELEASE_TASK);
         if (proModuleUsers == 0 && proModule != null) PRO_MODEL_HANDLER.postDelayed(PRO_MODEL_RELEASE_TASK, PRO_IDLE.remaining(android.os.SystemClock.uptimeMillis()));
-    }
-
-    // 恢复旧版预热体验：专业模式下输入变化/切换模式时后台加载 HCAM，首次纠错无需等待模型冷启动。
-    public static void warmProEngineAsync(Context context) {
-        if (context == null) return;
-        PRO_IDLE.activity(android.os.SystemClock.uptimeMillis());
-        if (proModule != null) return;
-        if (!proWarmQueued.compareAndSet(false, true)) return;
-        Context appContext = context.getApplicationContext();
-        AppExecutors.INFERENCE.execute(() -> {
-            try { synchronized (PRO_MODEL_LOCK) { if(!ensureProEngineLoadedLocked(appContext)) showModelError("模型预热失败："+SecureAsset.lastErrorSummary()); scheduleProEngineReleaseLocked(); } }
-            finally { proWarmQueued.set(false); }
-        });
     }
 
     public static void noteProCorrectionStart(Context context) {
@@ -10194,7 +10415,7 @@ public class MainActivity extends AppCompatActivity {
                     @Override public void onProgress(int progress, int max) { int overall = fileIndex * 100 / uris.size() + progress * 100 / Math.max(1, max) / uris.size(); AppExecutors.MAIN.post(() -> { if (generation == importGeneration && !isDestroyed()) progressBar.setProgress(overall); }); }
                     @Override public void onExtracted(String text) {}
                 });
-                if (text != null && !text.trim().isEmpty()) {
+                if (!isBlankText(text)) {
                     if (singleText == null && combined == null) { singleText = text; }
                     else {
                         if (combined == null) { combined = new StringBuilder(singleText.length() + text.length() + 40); combined.append(singleText); singleText = null; }
@@ -10204,14 +10425,20 @@ public class MainActivity extends AppCompatActivity {
             }
             String finalText = combined != null ? combined.toString() : (singleText != null ? singleText : "");
             combined = null; singleText = null;
+            final boolean hasContent = !isBlankText(finalText);
+            final int symbolFlags = hasContent ? scanSymbolFlags(finalText) : 0;
+            final int bgWordCount = hasContent ? countLettersOrDigits(finalText, 0, finalText.length()) : 0;
             String detail = failure; int failedCount = failed; AppExecutors.MAIN.post(() -> {
                 if (generation != importGeneration || isDestroyed() || isFinishing()) return;
                 importing = false; progressBar.setVisibility(View.INVISIBLE);
-                if (!finalText.trim().isEmpty()) checkAndPromptCleanup(this, finalText, cleaned -> {
+                if (hasContent) checkAndPromptCleanup(this, finalText, symbolFlags, cleaned -> {
                     if (generation != importGeneration || isDestroyed() || isFinishing()) return;
                     lastSavedHistoryFileId = null;
                     boolean oldSuppress = suppressSymbolCleanup; suppressSymbolCleanup = true;
-                    try { inputText.setText(cleaned); } finally { suppressSymbolCleanup = oldSuppress; }
+                    try {
+                        if (cleaned == finalText) precomputedInputWordCount = bgWordCount;
+                        inputText.setText(cleaned);
+                    } finally { precomputedInputWordCount = -1; suppressSymbolCleanup = oldSuppress; }
                     inputSyncHandler.removeCallbacksAndMessages(null); mainSyncDirty = false;
                     DraftSync.publish(sp, cleaned);
                     saveHistory(cleaned, null);
@@ -11114,8 +11341,10 @@ public final class ScreenStateStore {
     public static void write(File target, JSONObject state) throws Exception {
         File temporary = new File(target.getPath() + ".part");
         try {
-            try (FileOutputStream stream = new FileOutputStream(temporary)) {
-                stream.write(state.toString().getBytes(StandardCharsets.UTF_8));
+            try (FileOutputStream stream = new FileOutputStream(temporary);
+                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8), 32768)) {
+                writer.write(state.toString());
+                writer.flush();
                 stream.getFD().sync();
             }
             try { android.system.Os.rename(temporary.getAbsolutePath(), target.getAbsolutePath()); }
