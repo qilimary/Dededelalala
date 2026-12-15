@@ -7299,7 +7299,7 @@ public class MainActivity extends AppCompatActivity {
         private final android.graphics.ColorMatrixColorFilter disabledArrowFilter;
         private long fastUntil;
         private static final long DISPLAY_MS = 3500L, FADE_MS = 700L;
-        private static final float FAST_VELOCITY_DP = 1000f, MIN_GESTURE_DP = 56f, MIN_SCROLL_DP = 64f;
+        private static final float FAST_VELOCITY_DP = 1100f, MIN_GESTURE_DP = 56f, MIN_SCROLL_DP = 64f;
         private final Runnable fadeLater = this::fade;
         private final Runnable hideLater = this::hide;
         private final Runnable refreshButtons = () -> {if(buttonVisible()){if(pastCorrectionList())updateButtons();else hide();}};
@@ -7371,8 +7371,9 @@ public class MainActivity extends AppCompatActivity {
             clearNavFlash(); if(editor)editorNavigationGeneration++;
             velocity = android.view.VelocityTracker.obtain(); velocity.addMovement(event);
             downX = event.getRawX(); downY = event.getRawY(); downScrollY=scroll.getScrollY(); moved = false;
-            // An already visible control must not disappear between consecutive swipes.
-            if (buttonVisible() && pastCorrectionList()) refreshVisibilityTimer();
+            // A touch on the text alone must not reset the visibility timer.
+            // Only qualified fast scrolling in onScrolled refreshes the timer;
+            // slower reading gestures allow the existing fade/hide to finish.
             return true;
         }
 
@@ -7386,7 +7387,7 @@ public class MainActivity extends AppCompatActivity {
             velocity.computeCurrentVelocity(1000);
             // A fast vertical finger movement must be accompanied by real content scrolling.
             if (dy >= dpPx(MIN_GESTURE_DP) && dy > dx * 1.25f
-                    && Math.abs(velocity.getYVelocity()) >= dpPx(FAST_VELOCITY_DP))
+                    && Math.abs(velocity.getYVelocity()) > dpPx(FAST_VELOCITY_DP))
                 fastUntil = android.os.SystemClock.uptimeMillis() + 220L;
             else fastUntil = 0L;
         }
@@ -7445,22 +7446,19 @@ public class MainActivity extends AppCompatActivity {
         private void positionGroup(){
             if(!(group.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams))return;
             android.widget.FrameLayout.LayoutParams lp=(android.widget.FrameLayout.LayoutParams)group.getLayoutParams();
-            // Both modes share the same screen anchor, rather than a percentage of
-            // their very different scroll heights. Lift the editor's old bottom
-            // anchor slightly (about 2%); respect the main body's bottom padding.
+            // Both groups use the root content rectangle (the editor's original
+            // anchor). The output group is a root child; the editor overlay fills
+            // that same rectangle. Account for system-bar padding exactly once.
             View root=findViewById(R.id.mainContentFrame), body=findViewById(R.id.mainBody);
-            View parent=(View)group.getParent();
-            if(root.getHeight()<=0||parent.getHeight()<=0)return;
-            int[] rootPosition=new int[2], parentPosition=new int[2];
-            root.getLocationInWindow(rootPosition); parent.getLocationInWindow(parentPosition);
+            if(root.getHeight()<=0)return;
             int inset=Math.max(body.getPaddingBottom(),Math.round(root.getHeight()*.02f));
-            boolean arrows=previous.getVisibility()==View.VISIBLE;
-            int groupHeight=dpPx(41f)+(arrows?2*dpPx(42f):group.getPaddingBottom());
-            // Preserve the circle centre even if there are no correction arrows.
-            int anchorBottom=rootPosition[1]+root.getHeight()-inset
-                    -(arrows?0:dpPx(42f)-group.getPaddingBottom());
-            int bottom=Math.max(0,Math.min(Math.max(0,parent.getHeight()-groupHeight),
-                    parentPosition[1]+parent.getHeight()-anchorBottom));
+            int available=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom();
+            int maxBottom=Math.max(0,available-dpPx(41f)-2*dpPx(42f));
+            // Lift both modes by half the measured 1.73% screen-height gap.
+            int midpointLift=Math.round(root.getHeight()*.0086f);
+            int bottom=Math.max(0,Math.min(maxBottom,Math.max(0,inset-root.getPaddingBottom())+midpointLift));
+            // Preserve the circle centre even when the correction arrows are absent.
+            if(previous.getVisibility()!=View.VISIBLE)bottom+=dpPx(42f)-group.getPaddingBottom();
             if(lp.bottomMargin!=bottom){lp.bottomMargin=bottom;group.setLayoutParams(lp);}
         }
         private ArrayList<CorrectionNavSpan> targets() {
@@ -7651,6 +7649,10 @@ public class MainActivity extends AppCompatActivity {
     private void setupScrollControls() {
         outputReturnTop = new ReturnToTopControl(scrollView, R.id.btnOutputReturnTop, false);
         editorReturnTop = new ReturnToTopControl(editorScrollView, R.id.btnEditorReturnTop, true);
+        View navRoot=findViewById(R.id.mainContentFrame);
+        navRoot.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            outputReturnTop.positionGroup(); editorReturnTop.positionGroup();
+        });
         editorScrollView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> editorReturnTop.onScrolled(y, oldY));
         View touchArea = findViewById(R.id.scrollTouchArea);
         touchArea.setOnTouchListener((v, event) -> {
@@ -10590,11 +10592,6 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                             <TextView android:id="@+id/outputText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="15.5sp" android:background="@color/card_bg" android:padding="12dp" android:paddingEnd="30dp" android:textColor="@color/text_primary" android:lineSpacingExtra="5dp"/>
                         </ScrollView>
                         <View android:id="@+id/scrollTouchArea" android:layout_width="40dp" android:layout_height="match_parent" android:layout_gravity="end"/>
-                        <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
-                            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
-                            <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
-                            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
-                        </LinearLayout>
                     </FrameLayout>
                 </LinearLayout>
 
@@ -10605,6 +10602,12 @@ cat > "app/src/main/res/layout/activity_main.xml" <<'DEDEDE_SOURCE_EOF'
                     </FrameLayout>
                 </FrameLayout>
             </FrameLayout>
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/outputCorrectionNav" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_marginBottom="12dp" android:orientation="vertical" android:gravity="center_horizontal" android:elevation="0dp" android:stateListAnimator="@null" android:visibility="gone" android:clipChildren="false" android:clipToPadding="false">
+            <ImageButton android:id="@+id/btnOutputPreviousError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="15.6dp" android:paddingBottom="0dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_previous" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="上一个错误"/>
+            <ImageButton android:id="@+id/btnOutputReturnTop" android:layout_width="41dp" android:layout_height="41dp" android:elevation="0dp" android:stateListAnimator="@null" android:padding="10dp" android:src="@drawable/ic_return_top" android:scaleType="fitCenter" android:background="@null" android:focusable="true" android:contentDescription="回到顶端"/>
+            <ImageButton android:id="@+id/btnOutputNextError" android:layout_width="42dp" android:layout_height="42dp" android:paddingStart="7.8dp" android:paddingEnd="7.8dp" android:paddingTop="0dp" android:paddingBottom="15.6dp" android:background="@null" android:stateListAnimator="@null" android:src="@drawable/ic_error_next" android:scaleType="fitCenter" android:focusable="true" android:contentDescription="下一个错误"/>
         </LinearLayout>
 
         <FrameLayout android:id="@+id/inputEditorOverlay" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/bg_color" android:visibility="gone" android:clickable="true" android:focusable="true" android:elevation="11dp">
