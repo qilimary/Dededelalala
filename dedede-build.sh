@@ -10771,9 +10771,11 @@ public class MainActivity extends AppCompatActivity {
         if (isManuallyEditedOut) { AppToast.show(this, "文本已手动编辑，无法使用还原。请长按进入编辑模式修改。", Toast.LENGTH_LONG); return; }
         if(outputReturnTop!=null)outputReturnTop.selectBlock(block);
         boolean model = block.type == 1;
+        boolean suspectedTypo = TermMatcher.SUSPECTED_TYPO.equals(block.exp);
+        boolean canAdoptSuspected = suspectedTypo && !block.current.equals(block.modelCorrected);
         String[] choices = model
                 ? ("做作".contains(block.original) ? new String[]{"做","作"} : new String[]{"的","地","得"})
-                : new String[]{"采用修改 (" + block.modelCorrected + ")"};
+                : (canAdoptSuspected ? new String[]{"采用修改 (" + block.modelCorrected + ")"} : new String[0]);
         String[] options = Arrays.copyOf(choices, choices.length + 4);
         int restore = choices.length, restoreAll = restore + 1, custom = restore + 2, whitelist = restore + 3;
         options[custom] = "手动修改";
@@ -10787,8 +10789,12 @@ public class MainActivity extends AppCompatActivity {
             if(which==custom){typing[0]=true;showReviewTypingDialog(block);return;}
             if (which == restoreAll) {
                 restoreMatchingCorrections(allSentencesBlocks, block);
+            } else if (suspectedTypo) {
+                block.current = which == restore ? block.original : block.modelCorrected;
+                block.userModified = false;
+                block.reviewed = false;
             } else {
-                block.current = which == restore ? block.original : (model ? choices[which] : block.modelCorrected);
+                block.current = which == restore ? block.original : choices[which];
                 block.userModified = which == restore || !block.current.equals(block.modelCorrected);
                 block.reviewed = true;
             }
@@ -10843,7 +10849,11 @@ public class MainActivity extends AppCompatActivity {
                 if (block.type == 1 && !block.current.equals(selectedValue)) continue;
                 if (selected.sameCorrection(block) && isActiveCorrection(block)) {
                     block.current = block.original;
-                    block.userModified = true; block.reviewed=true;
+                    if (TermMatcher.SUSPECTED_TYPO.equals(block.exp)) {
+                        block.userModified = false; block.reviewed = false;
+                    } else {
+                        block.userModified = true; block.reviewed = true;
+                    }
                 }
             }
         }
