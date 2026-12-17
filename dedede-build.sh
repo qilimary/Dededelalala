@@ -7984,14 +7984,23 @@ public class MainActivity extends AppCompatActivity {
             thFields[i].setText(value);
         }
         if (thEditor != null) thEditor.apply();
-        boolean professional = !fast;
+        updateModeAndParamControls();
+    }
+
+    private void updateModeAndParamControls() {
+        boolean locked = isCheckingMain;
+        if (rbFast != null) { rbFast.setEnabled(!locked); rbFast.setAlpha(!locked || rbFast.isChecked() ? 1f : 0.50f); }
+        if (rbPro != null) { rbPro.setEnabled(!locked); rbPro.setAlpha(!locked || rbPro.isChecked() ? 1f : 0.50f); }
+        boolean paramEditable = !locked && !currentIsFast;
         for (EditText field : new EditText[]{editTemp, editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4}) {
-            field.setEnabled(professional);
-            field.setAlpha(professional ? 1f : 0.50f);
+            if (field != null) {
+                field.setEnabled(paramEditable);
+                field.setAlpha(paramEditable ? 1f : 0.50f);
+            }
         }
         for (int id : new int[]{R.id.labelDe, R.id.labelDi, R.id.labelDe3, R.id.labelZuo, R.id.labelZuo4}) {
             TextView label = findViewById(id);
-            if (label != null) label.setAlpha(professional ? 1f : 0.50f);
+            if (label != null) label.setAlpha(paramEditable ? 1f : 0.50f);
         }
     }
 
@@ -9917,7 +9926,7 @@ public class MainActivity extends AppCompatActivity {
         });
         btnClear.setOnClickListener(v -> { historyRestoreGeneration++; cancelImport(); cancelMainCheck(); resetLivePreview();
             lastEditorSpannable = null; currentClauseLinks.clear(); pairedPunctuationNavigation.clear();
-            clearInterruptedPreview(); btnCheck.setText("开始纠错"); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; inputText.setText(""); allSentencesBlocks.clear(); outputText.showDocument(""); isManuallyEditedOut = false; setResultStaleWarning(false); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); isCheckingMain = false; });
+            clearInterruptedPreview(); btnCheck.setText("开始纠错"); resumeMain=new CorrectionCore.ResumeState(); lastSavedHistoryFileId = null; inputText.setText(""); allSentencesBlocks.clear(); outputText.showDocument(""); isManuallyEditedOut = false; setResultStaleWarning(false); btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false); isCheckingMain = false; updateModeAndParamControls(); });
         btnCheck.setOnClickListener(v -> {
             InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); if (manager != null) manager.hideSoftInputFromWindow(v.getWindowToken(), 0);
             if (isCheckingMain) { cancelMainCheck(); return; }
@@ -10009,7 +10018,7 @@ public class MainActivity extends AppCompatActivity {
         hasStartedChecking = true;
         if (lastSavedHistoryFileId == null) lastSavedHistoryFileId = java.util.UUID.randomUUID().toString();
         saveHistory(raw, lastSavedHistoryFileId);
-        isCheckingMain = true;
+        isCheckingMain = true; updateModeAndParamControls();
         btnCheck.setText("取消");
         if (interruptedPreview==null) {
             outputText.showDocument(mainInterrupted?"正在继续纠错...":"正在纠错..."); setLiveScrollY(0);
@@ -10317,7 +10326,7 @@ public class MainActivity extends AppCompatActivity {
         activeReturnTopGesture = null;
         resetLivePreview();
         inputSyncHandler.removeCallbacksAndMessages(null);
-        isCheckingMain = false; inferenceGeneration++; importGeneration++; importing = false;
+        isCheckingMain = false; updateModeAndParamControls(); inferenceGeneration++; importGeneration++; importing = false;
         if (instance == this) instance = null;
         isEditorOpen = false; isInputEditorOpen = false;
         super.onDestroy();
@@ -10530,7 +10539,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void cancelMainCheck() {
         if (!isCheckingMain) return;
-        isCheckingMain = false; inferenceGeneration++; resetLivePreview();
+        isCheckingMain = false; updateModeAndParamControls(); inferenceGeneration++; resetLivePreview();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         progressBar.setVisibility(View.INVISIBLE); btnCheck.setText("继续纠错"); btnCheck.setEnabled(true);
         if (activeRunStartRealtime > 0L) {
@@ -10543,7 +10552,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void doInference(boolean fastMode, float temperature) {
         cancelImport(); progressBar.setMax(100);
-        String text = inputText.getText().toString(); if (text.isEmpty()) { isCheckingMain = false; btnCheck.setText("开始纠错"); return; }
+        String text = inputText.getText().toString(); if (text.isEmpty()) { isCheckingMain = false; updateModeAndParamControls(); btnCheck.setText("开始纠错"); return; }
         final long generation = ++inferenceGeneration;
         final String historyFileId = lastSavedHistoryFileId;
         float thresholdDe = parseFloatSafe(editThreshDe1.getText().toString(), Float.NaN), thresholdDi = parseFloatSafe(editThreshDe2.getText().toString(), Float.NaN), thresholdDe3 = parseFloatSafe(editThreshDe3.getText().toString(), Float.NaN);
@@ -10665,7 +10674,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }, resume);
                 if (result == null) {
-                    AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; resetLivePreview(); if (activeRunStartRealtime > 0L) { lastTimeMs = Math.max(lastTimeMs, activeRunPriorElapsed + Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeRunStartRealtime)); resumeMain.setElapsedMs(lastTimeMs); } showInterruptedPreview("纠错已中断 · 当前进度 " + interruptedProgressPercent + "%"); progressBar.setVisibility(View.INVISIBLE); });
+                    AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; updateModeAndParamControls(); resetLivePreview(); if (activeRunStartRealtime > 0L) { lastTimeMs = Math.max(lastTimeMs, activeRunPriorElapsed + Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeRunStartRealtime)); resumeMain.setElapsedMs(lastTimeMs); } showInterruptedPreview("纠错已中断 · 当前进度 " + interruptedProgressPercent + "%"); progressBar.setVisibility(View.INVISIBLE); });
                     return;
                 }
                 if (generation != inferenceGeneration || isDestroyed()) return;
@@ -10673,7 +10682,7 @@ public class MainActivity extends AppCompatActivity {
                     if (generation != inferenceGeneration || isDestroyed()) return;
                     if (isTouchingScrollView && liveGestureMoved) liveScrollMode = LIVE_SCROLL_READING;
                     ReadingAnchor anchor = liveScrollMode == LIVE_SCROLL_READING ? captureReadingAnchor() : null;
-                    isCheckingMain = false; isTouchingScrollView = false;
+                    isCheckingMain = false; updateModeAndParamControls(); isTouchingScrollView = false;
                     int unmatched=pausedReview.apply(text,result.blocks);
                     clearInterruptedPreview(); btnCheck.setText("继续纠错"); allSentencesBlocks = result.blocks; lastTimeMs = result.elapsedMs;
                     pausedReview.remember(text,allSentencesBlocks);
@@ -10684,7 +10693,7 @@ public class MainActivity extends AppCompatActivity {
                     liveErrorsStart = liveErrorsEnd = liveBodyStart = -1;
                 });
             } catch (Throwable exception) {
-                String message = errorDetails(exception); AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; resetLivePreview(); showInterruptedPreview("推理运行中断: " + message); });
+                String message = errorDetails(exception); AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; updateModeAndParamControls(); resetLivePreview(); showInterruptedPreview("推理运行中断: " + message); });
             } finally {
                 if (proAcquired) releaseProEngine();
                 AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); progressBar.setVisibility(View.INVISIBLE); });
