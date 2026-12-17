@@ -1674,18 +1674,33 @@ public final class CorrectionCore {
         private float temperature;
         private float[] thresholds;
         private int next, stageCount, projectedOffset, termOffset, errors, pending, count;
+        private long elapsedMs;
         private List<List<MainActivity.TextBlock>> rows;
-        private void clear() { text=null; projection=null; dictionary=null; thresholds=null; rows=null; next=0; count=0; }
+        private void clear() { text=null; projection=null; dictionary=null; thresholds=null; rows=null; next=0; count=0; elapsedMs=0L; }
+        boolean canResume(String input, boolean f, float t, float[] th, Object dict) {
+            boolean samePro = !fast && !f && Float.compare(temperature, t) == 0 && Arrays.equals(thresholds, th);
+            boolean sameFast = fast && f;
+            boolean proToFastInterrupted = !fast && f && next > 0 && next < stageCount;
+            return rows != null && next > 0 && input != null && input.equals(text) && dictionary == dict
+                    && (samePro || sameFast || proToFastInterrupted);
+        }
         private void prepare(String input, boolean f, float t, float[] th, Object dict) {
-            if (!input.equals(text)||fast!=f||Float.compare(temperature,t)!=0||!Arrays.equals(thresholds,th)||dictionary!=dict) {
+            boolean samePro = !fast && !f && Float.compare(temperature, t) == 0 && Arrays.equals(thresholds, th);
+            boolean sameFast = fast && f;
+            boolean proToFastInterrupted = !fast && f && next > 0 && next < stageCount;
+            boolean canReuse = input.equals(text) && dictionary == dict && (samePro || sameFast || proToFastInterrupted);
+            if (!canReuse) {
                 clear(); if(input.length()>600_000)return;
                 text=input;fast=f;temperature=t;thresholds=th.clone();dictionary=dict;
+            } else if (fast != f) {
+                fast=f;temperature=t;thresholds=th.clone();
             }
         }
         private boolean matches(String projected,int total) {return rows!=null&&next>0&&next<=total&&stageCount==total&&projected.equals(projection);}
-        private void save(String projected,int total,int index,int offset,int term,int e,int p,List<List<MainActivity.TextBlock>> completed) {
+        void setElapsedMs(long elapsed) { if(text!=null) elapsedMs=Math.max(elapsedMs, elapsed); }
+        private void save(String projected,int total,int index,int offset,int term,int e,int p,long elapsed,List<List<MainActivity.TextBlock>> completed) {
             if(text==null)return;
-            projection=projected;stageCount=total;next=index;projectedOffset=offset;termOffset=term;errors=e;pending=p;rows=completed;count=completed.size();
+            projection=projected;stageCount=total;next=index;projectedOffset=offset;termOffset=term;errors=e;pending=p;elapsedMs=elapsed;rows=completed;count=completed.size();
         }
     }
 
@@ -1891,12 +1906,13 @@ public final class CorrectionCore {
         List<MainActivity.TextBlock> pendingBlocks=null;
         int pendingSentence=-1, pendingSourceLength=0;
         int startStage=0;
+        long priorElapsed=0L;
         if(resume!=null&&resume.matches(projected,stage.size())){
-            startStage=resume.next;projectedStart=resume.projectedOffset;nextTerm=resume.termOffset;errorCount=resume.errors;pendingTypos=resume.pending;
+            startStage=resume.next;projectedStart=resume.projectedOffset;nextTerm=resume.termOffset;errorCount=resume.errors;pendingTypos=resume.pending;priorElapsed=resume.elapsedMs;
             // Copy only the committed prefix; later entries may have been added before cancellation.
             allBlocks.addAll(resume.rows.subList(0,resume.count));
             for(List<MainActivity.TextBlock> row:allBlocks)for(MainActivity.TextBlock block:row)fullCleanText.append(block.current);
-            if(listener!=null){lastProgressTime=android.os.SystemClock.elapsedRealtime();listener.onProgress(stageSentences[startStage-1]+1,sentences.size(),allBlocks,errorCount,lastProgressTime-startTime);}
+            if(listener!=null){lastProgressTime=android.os.SystemClock.elapsedRealtime();listener.onProgress(stageSentences[startStage-1]+1,sentences.size(),allBlocks,errorCount,priorElapsed+(lastProgressTime-startTime));}
         }
         for(int stageIndex=startStage;stageIndex<stage.size();stageIndex++){
             if (listener != null && listener.isCancelled()) return null;
@@ -1956,7 +1972,7 @@ public final class CorrectionCore {
                     appendFinishedSentence(pendingBlocks,allBlocks,fullCleanText);
                     pendingInput=null;pendingBlocks=null;
                     // If the next sentence was not paired, its upstream work is not committed yet.
-                    if(!paired&&resume!=null)resume.save(projected,stage.size(),stageIndex,beforeProjected,firstTerm,modelTotals.errors-currentUpstreamErrors,pendingBefore,allBlocks);
+                    if(!paired&&resume!=null)resume.save(projected,stage.size(),stageIndex,beforeProjected,firstTerm,modelTotals.errors-currentUpstreamErrors,pendingBefore,priorElapsed+(android.os.SystemClock.elapsedRealtime()-startTime),allBlocks);
                 }
                 errorCount=modelTotals.errors;
                 if(!paired && eligible && stageIndex+1<stage.size()){
@@ -1964,7 +1980,7 @@ public final class CorrectionCore {
                     long now=android.os.SystemClock.elapsedRealtime();
                     if(flushedPrevious && listener!=null && now-lastProgressTime>=progressInterval(text.length())){
                         lastProgressTime=now;
-                        listener.onProgress(pendingSentence+1,sentences.size(),allBlocks,errorCount-currentUpstreamErrors,now-startTime);
+                        listener.onProgress(pendingSentence+1,sentences.size(),allBlocks,errorCount-currentUpstreamErrors,priorElapsed+(now-startTime));
                     }
                     pendingInput=input;pendingBlocks=intermediate;pendingSentence=sentenceIndex;pendingSourceLength=sentence.length();
                     continue;
@@ -1973,18 +1989,18 @@ public final class CorrectionCore {
                 errorCount=modelTotals.errors;
             }
             appendFinishedSentence(intermediate,allBlocks,fullCleanText);
-            if(resume!=null)resume.save(projected,stage.size(),stageIndex+1,projectedStart,nextTerm,errorCount,pendingTypos,allBlocks);
             long now = android.os.SystemClock.elapsedRealtime();
+            if(resume!=null)resume.save(projected,stage.size(),stageIndex+1,projectedStart,nextTerm,errorCount,pendingTypos,priorElapsed+(now-startTime),allBlocks);
             if (listener != null && (now - lastProgressTime >= progressInterval(text.length()) || stageIndex == stage.size() - 1)) {
                 lastProgressTime = now;
-                listener.onProgress(stageIndex == stage.size() - 1 ? sentences.size() : sentenceIndex + 1, sentences.size(), allBlocks, errorCount, now - startTime);
+                listener.onProgress(stageIndex == stage.size() - 1 ? sentences.size() : sentenceIndex + 1, sentences.size(), allBlocks, errorCount, priorElapsed + (now - startTime));
             }
         }
         if (listener != null && listener.isCancelled()) return null;
-        long elapsed = android.os.SystemClock.elapsedRealtime() - startTime;
+        long elapsed = priorElapsed + (android.os.SystemClock.elapsedRealtime() - startTime);
         // Keep the completed checkpoint as an independent engine-only snapshot.
         // The UI may change, accept or reject returned blocks after this call.
-        if(resume!=null&&resume.rows!=null)resume.rows=MainActivity.copyReviewRows(allBlocks);
+        if(resume!=null){resume.setElapsedMs(elapsed);if(resume.rows!=null)resume.rows=MainActivity.copyReviewRows(allBlocks);}
         Result result=new Result(allBlocks, fullCleanText.toString(), errorCount, pendingTypos, elapsed); result.modelNanos=modelTotals.nanos;result.modelCalls=modelTotals.calls;result.reviewCalls=modelTotals.reviews;return result;
     }
 
@@ -7533,7 +7549,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean mainInterrupted;
-    private void clearInterruptedPreview() { mainInterrupted=false; interruptedPreview=null; interruptedPreviewSource=null; interruptedRows=new ArrayList<>(); pausedReview.clear(); }
+    private int interruptedProgressPercent;
+    private long activeRunStartRealtime, activeRunPriorElapsed;
+    private void clearInterruptedPreview() { mainInterrupted=false; interruptedProgressPercent=0; interruptedPreview=null; interruptedPreviewSource=null; interruptedRows=new ArrayList<>(); pausedReview.clear(); }
     private void showInterruptedPreview(String message) {
         mainInterrupted=true;
         boolean stale=interruptedPreviewSource!=null&&!interruptedPreviewSource.equals(inputText.getText().toString());
@@ -9993,9 +10011,9 @@ public class MainActivity extends AppCompatActivity {
         saveHistory(raw, lastSavedHistoryFileId);
         isCheckingMain = true;
         btnCheck.setText("取消");
-        if (interruptedPreview!=null) {
-            outputText.showDocument("正在继续纠错，核验已有进度…\n\n"+interruptedPreview);
-        } else { outputText.showDocument(mainInterrupted?"正在继续纠错...":"正在纠错..."); setLiveScrollY(0); }
+        if (interruptedPreview==null) {
+            outputText.showDocument(mainInterrupted?"正在继续纠错...":"正在纠错..."); setLiveScrollY(0);
+        }
         doInference(fast, temperature);
     }
 
@@ -10515,8 +10533,12 @@ public class MainActivity extends AppCompatActivity {
         isCheckingMain = false; inferenceGeneration++; resetLivePreview();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         progressBar.setVisibility(View.INVISIBLE); btnCheck.setText("继续纠错"); btnCheck.setEnabled(true);
+        if (activeRunStartRealtime > 0L) {
+            lastTimeMs = Math.max(lastTimeMs, activeRunPriorElapsed + Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeRunStartRealtime));
+            resumeMain.setElapsedMs(lastTimeMs);
+        }
         allSentencesBlocks=new ArrayList<>(); isManuallyEditedOut = false; lastEditorSpannable = null; currentClauseLinks.clear(); setResultStaleWarning(false);
-        showInterruptedPreview("纠错已中断，点击继续纠错。");
+        showInterruptedPreview("纠错已中断 · 当前进度 " + interruptedProgressPercent + "%");
     }
 
     private void doInference(boolean fastMode, float temperature) {
@@ -10524,18 +10546,24 @@ public class MainActivity extends AppCompatActivity {
         String text = inputText.getText().toString(); if (text.isEmpty()) { isCheckingMain = false; btnCheck.setText("开始纠错"); return; }
         final long generation = ++inferenceGeneration;
         final String historyFileId = lastSavedHistoryFileId;
+        float thresholdDe = parseFloatSafe(editThreshDe1.getText().toString(), Float.NaN), thresholdDi = parseFloatSafe(editThreshDe2.getText().toString(), Float.NaN), thresholdDe3 = parseFloatSafe(editThreshDe3.getText().toString(), Float.NaN);
+        float thresholdZuo=parseFloatSafe(editThreshZuo.getText().toString(),Float.NaN), thresholdZuo4=parseFloatSafe(editThreshZuo4.getText().toString(),Float.NaN);
+        final float[] reqThresholds = {thresholdDe, thresholdDi, thresholdDe3, thresholdZuo, thresholdZuo4};
+        final boolean resumingPaused = mainInterrupted && pausedSourceMatches() && resumeMain.canResume(text, fastMode, temperature, reqThresholds, currentTypoIndex());
+        activeRunPriorElapsed = resumingPaused ? Math.max(0L, lastTimeMs) : 0L;
+        activeRunStartRealtime = android.os.SystemClock.elapsedRealtime();
+        if (!resumingPaused) { lastTimeMs = 0L; interruptedProgressPercent = 0; }
+        final int initialProgress = resumingPaused ? interruptedProgressPercent : 0;
         final CorrectionCore.ResumeState resume = resumeMain;
         final PausedReviewJournal previewJournal=pausedReview.snapshot();
         final AtomicBoolean previewPending = new AtomicBoolean();
         btnCopy.setEnabled(false); btnSaveTxt.setEnabled(false);
-        float thresholdDe = parseFloatSafe(editThreshDe1.getText().toString(), Float.NaN), thresholdDi = parseFloatSafe(editThreshDe2.getText().toString(), Float.NaN), thresholdDe3 = parseFloatSafe(editThreshDe3.getText().toString(), Float.NaN);
-        float thresholdZuo=parseFloatSafe(editThreshZuo.getText().toString(),Float.NaN), thresholdZuo4=parseFloatSafe(editThreshZuo4.getText().toString(),Float.NaN);
         if (!fastMode) noteProCorrectionStart(this);
         AppExecutors.INFERENCE.execute(() -> {
             if (generation != inferenceGeneration || isDestroyed()) return;
             boolean proAcquired = false;
             try {
-                AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); progressBar.setVisibility(View.VISIBLE); progressBar.setProgress(0); });
+                AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); progressBar.setVisibility(View.VISIBLE); progressBar.setProgress(initialProgress); });
                 if (!fastMode) {
                     proAcquired = acquireProEngine(this);
                     if (!proAcquired) throw new IllegalStateException("专业 HCAM 模型加载失败：" + SecureAsset.lastErrorSummary());
@@ -10621,6 +10649,8 @@ public class MainActivity extends AppCompatActivity {
                             previewPending.set(false);
                             if (!isCheckingMain || generation != inferenceGeneration || isFinishing() || isDestroyed()) return;
                             progressBar.setMax(total); progressBar.setProgress(current);
+                            lastTimeMs = elapsed;
+                            interruptedProgressPercent = total > 0 ? Math.max(0, Math.min(99, Math.round(current * 100f / total))) : 0;
                             interruptedRows=reviewSnapshot;interruptedPreview=preview.toString(); interruptedPreviewSource=text;
                             // Do not replace the TextView under the finger; the next progress event catches up.
                             if (isTouchingScrollView) return;
@@ -10635,7 +10665,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }, resume);
                 if (result == null) {
-                    AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; resetLivePreview(); showInterruptedPreview("纠错已中断，点击继续纠错。"); progressBar.setVisibility(View.INVISIBLE); });
+                    AppExecutors.MAIN.post(() -> { if (generation != inferenceGeneration || isDestroyed()) return; isCheckingMain = false; resetLivePreview(); if (activeRunStartRealtime > 0L) { lastTimeMs = Math.max(lastTimeMs, activeRunPriorElapsed + Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeRunStartRealtime)); resumeMain.setElapsedMs(lastTimeMs); } showInterruptedPreview("纠错已中断 · 当前进度 " + interruptedProgressPercent + "%"); progressBar.setVisibility(View.INVISIBLE); });
                     return;
                 }
                 if (generation != inferenceGeneration || isDestroyed()) return;
@@ -10993,11 +11023,11 @@ public class MainActivity extends AppCompatActivity {
 
         SpannableStringBuilder main = new SpannableStringBuilder(); int[] baseOffset = {0};
         String elapsedText = lastTimeMs > 0L ? "耗时 " + String.format(Locale.getDefault(), "%.2f", lastTimeMs / 1000.0) + " 秒。" : "";
-        if(mainInterrupted){appendSectionHeader(main,"纠错已中断 · 已完成部分可校对\n尚未检查全文，点击继续纠错。\n\n");}
+        if(mainInterrupted){appendSectionHeader(main,"纠错已中断 · 当前进度 " + interruptedProgressPercent + "%\n\n");}
         if (currentErrors == 0 && !mainInterrupted) {
             String header = (reviewedCount>0 ? "校对完成，已确认或还原 " + reviewedCount + " 处。" : hasReviewEdits() ? "校对完成。" : "未发现错误。") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF4CAF50), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         } else {
-            String header = (reviewedCount>0 ? "待确认 " : "共更正 ") + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处疑似错别字。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            String header = (reviewedCount>0 ? "待确认 " : (mainInterrupted ? "已更正 " : "共更正 ")) + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处疑似错别字。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             lastRenderedErrorsStart = main.length();
             for (List<TextBlock> sentence : allSentencesBlocks) {
                 for (List<TextBlock> group : buildErrorGroups(sentence)) {
