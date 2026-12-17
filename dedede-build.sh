@@ -7989,8 +7989,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateModeAndParamControls() {
         boolean locked = isCheckingMain;
-        if (rbFast != null) { rbFast.setEnabled(!locked); rbFast.setAlpha(!locked || rbFast.isChecked() ? 1f : 0.50f); }
-        if (rbPro != null) { rbPro.setEnabled(!locked); rbPro.setAlpha(!locked || rbPro.isChecked() ? 1f : 0.50f); }
+        if (rbFast != null) { boolean keepGreen = !locked || rbFast.isChecked(); rbFast.setEnabled(keepGreen); rbFast.setClickable(!locked); rbFast.setFocusable(!locked); rbFast.setAlpha(keepGreen ? 1f : 0.50f); }
+        if (rbPro != null) { boolean keepGreen = !locked || rbPro.isChecked(); rbPro.setEnabled(keepGreen); rbPro.setClickable(!locked); rbPro.setFocusable(!locked); rbPro.setAlpha(keepGreen ? 1f : 0.50f); }
         boolean paramEditable = !locked && !currentIsFast;
         for (EditText field : new EditText[]{editTemp, editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4}) {
             if (field != null) {
