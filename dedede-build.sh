@@ -5912,6 +5912,10 @@ public class MainActivity extends AppCompatActivity {
             addProtectedTargetPattern("(地)(?=一声)");
             // "梦幻般地起伏"：般+地+动词为状语结构。
             addProtectedTargetPattern("(?:般)(地)(?=[ 　]*(?:起伏|交错|流动|涌动|浮现|蔓延|展开|延伸|旋转|飞舞|飘荡|摇摆|闪烁|跳动|变化))");
+            // 状态形容词/叠词后接“的，”作独立分句描写神态或状态（如“支支吾吾的，用一种急切的眼神看着……”），不误改为“地”。
+            addProtectedTargetPattern("(?:支支吾吾|吞吞吐吐|犹犹豫豫|扭扭捏捏|慌慌张张|磨磨蹭蹭|大大方方|认认真真|闷闷不乐|眼巴巴|直勾勾|笑吟吟|笑眯眯|笑嘻嘻|懒洋洋|气呼呼|委屈巴巴|可怜巴巴)(的)(?=[ 　]*[，,])");
+            // 口语“往死里作”：指胡闹折腾，用“作”不用“做”。
+            addProtectedTargetPattern("往死里(作)");
             // Three-platform shared additions; keep uncommon false positives in the exact whitelist.
             addRule("(启用)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:一位|两位|几位|一批|多名|年轻的|新来的|优秀的|有经验的)[ \\u3000]*){1,2})(演员|导演|教练|干部|新人)(?=$|[.](?![0-9A-Za-z])|[，,。．；;！？!?：:、\\n了后时])", new String[][]{{"起用", null, ""}});
             addRule("(起用)([ \\u3000]*(?:了|过)?[ \\u3000]*(?:(?:这台|那台|一台|两台|新的|新建的|备用的|全新的)[ \\u3000]*){0,2})(设备|机器|系统|机场|印章|账号|账户)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"启用", null, ""}});
@@ -13755,6 +13759,15 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 限 环性心境障碍 1 形
 限 辅柱 1 助
 限 庑是指 0 五
+# 小说对话短句：独立回答“不赶”指“不赶时间”，不误改为“不敢/不干”
+限 不赶， 1 敢
+限 不赶。 1 敢
+限 不赶！ 1 敢
+限 不赶？ 1 敢
+限 不赶； 1 敢
+限 不赶” 1 敢
+限 不赶了 1 敢
+限 不赶嘛 1 干
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
