@@ -13832,6 +13832,21 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 限 不赶” 1 敢
 限 不赶了 1 敢
 限 不赶嘛 1 干
+# 全流程实测补充：禁止简体误改为繁体，并保护高频正当词
+对 现現
+对 轻輕
+对 鹤鶴
+对 纳納
+对 张張
+对 亚亞
+对 则則
+限 饮用 0 引
+限 人祸 1 和
+限 论理 0 伦
+限 恩尼格玛 3 码
+限 再城市化 0 在
+限 正黏病毒 1 粘
+限 脂本 0 之
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
