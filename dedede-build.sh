@@ -709,7 +709,7 @@ final class TermMatcher {
     private static final String BAD_STEM = "的了着过去从在到向把被与和及跟就去是为有又也都还正在称叫名走来抵离赶进出入这那他她我你您它很将让往对说问";
     private static final String SHAPE = "未末晴睛己已戊戌祎袆汨汩晏宴钧钓玮玫侯候赢嬴傅博粟栗崇祟戎戒徙徒菅管刺剌";
     private static final String DOCUMENT_TERM="正文术语复现";
-    private static final int DOCUMENT_TERM_DISTANCE=2500;
+    private static final int DOCUMENT_TERM_DISTANCE=2500, PERSON_TERM_DISTANCE=5000;
     private static final int MAX_NAME_LENGTH=10, MAX_NAME_PART=5;
     private static final String TERM = "术语同音纠错", ENTITY = "正文实体一致性";
     static final String SUSPECTED_TYPO = "疑似错别字";
@@ -1126,6 +1126,7 @@ final class TermMatcher {
         }
         doc.hits.removeIf(h->(doc.occupied.get(h.change)&&(!h.reason.equals(EXTRA)||h.change==h.end-1||doc.occupied.get(h.change+1)))||!hasTermEvidence(s,h,doc));
         for(Map.Entry<String,List<List<Mention>>> g:doc.groups.entrySet())resolve(s,g.getValue(),doc.hits,g.getKey().charAt(0));
+        scanConfirmedPeople(s,doc,custom,entityExact,literal,cancelled);
         vetoPaired(s,doc.hits);
         if(personProtection!=null)protectPeople(s,doc.people,personProtection,cancelled);
         List<Hit> reviews=new ArrayList<>();
@@ -1336,19 +1337,20 @@ final class TermMatcher {
                 char a=s.charAt(left-n+mismatch),b=s.charAt(right+mismatch);
                 int shape=SHAPE.indexOf(a);
                 if(share(sounds[a],sounds[b])||n>=3&&mismatch>0&&share(syllables[a],syllables[b])){
-                    paired.add(s.substring(left-n,left));
-                    paired.add(s.substring(right,right+n));
+                    String p1=s.substring(left-n,left), p2=s.substring(right,right+n);
+                    paired.add(p1+"\0"+p2);
+                    paired.add(p2+"\0"+p1);
                 }
                 if(mismatch>0&&shape>=0&&SHAPE.charAt(shape^1)==b)
                     pairedShapes.add(shapeKey(s.substring(right,right+n)));
             }
         }
         if(!paired.isEmpty()||!pairedShapes.isEmpty())
-            hits.removeIf(h->(h.reason.equals(ENTITY)||h.reason.equals(SUSPECTED_TYPO))&&(paired.contains(h.value)||
-                paired.contains(s.substring(h.start,h.end))||pairedShapes.contains(shapeKey(h.value))));
+            hits.removeIf(h->(h.reason.equals(ENTITY)||h.reason.equals(SUSPECTED_TYPO))&&(paired.contains(s.substring(h.start,h.end)+"\0"+h.value)||
+                pairedShapes.contains(shapeKey(h.value))));
     }
     private static final String[] PERSONAL_INTRO=words("名字叫 名字是 他叫 她叫 我叫 本名是 真名是 真名叫 原名叫 署名为 笔名是 笔名叫 艺名是 艺名叫 化名是 化名叫 自称叫");
-    private static final String SURNAMES="赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严华金魏陶姜谢邹苏潘范彭鲁马苗方任袁柳唐罗薛叶黎林徐高梁郭黄胡刘陆江顾白夏宋萧程温傅于杜贺孟肖钟姚邵田董贾邱余曾邓蔡丁谭廖熊崔史段雷侯汪戴尹乔赖龚庞樊殷施洪翟颜倪季莫齐康伍汤郝葛俞章穆纪祝阮闵霍虞柯卢房裘缪郁戚喻窦岑裴荣翁甄靳焦詹符景宁甘厉辛聂冷饶关骆梅盛庄晏柴瞿阎艾耿匡寇凌桑桂狄邢鲍费";
+    private static final String SURNAMES="赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦许何吕张孔曹严华金魏陶姜谢邹苏潘范彭鲁马苗方任袁柳唐罗薛叶黎林徐高梁郭黄胡刘陆江顾白夏宋萧程温傅于杜贺孟肖钟姚邵田董贾邱余曾邓蔡丁谭廖熊崔史段雷侯汪戴尹乔赖龚庞樊殷施洪翟颜倪季莫齐康伍汤郝葛俞章穆纪祝阮闵霍虞柯卢房裘缪郁戚喻窦岑裴荣翁甄靳焦詹符景宁甘厉辛聂冷饶关骆梅盛庄晏柴瞿阎艾耿匡寇凌桑桂狄邢鲍费万";
     private static final Set<String> COMPOUND_SURNAMES=new HashSet<>(Arrays.asList(
         "欧阳","司马","上官","诸葛","夏侯","东方","皇甫","尉迟","公孙","慕容","长孙","宇文","司徒","司空","轩辕","令狐","南宫","独孤","百里","呼延","西门","端木","赫连","拓跋","太史","申屠","仲孙","钟离"
     ));
@@ -1484,8 +1486,11 @@ final class TermMatcher {
     }
     private void resolve(String text,List<List<Mention>> variants,List<Hit> hits,char groupKind){
         if(variants.size()<2||variants.size()>4)return;
-        for(List<Mention> occurrences:variants)
-            for(Mention mention:occurrences)if(mention.joint)return;
+        boolean personGroup=variants.get(0).get(0).person;
+        if(!personGroup){
+            for(List<Mention> occurrences:variants)
+                for(Mention mention:occurrences)if(mention.joint)return;
+        }
         List<Mention> dominant=null;
         if(variants.size()>2){
             int best=0,second=0;
@@ -1530,13 +1535,13 @@ final class TermMatcher {
         }
     }
     private void resolvePerson(String text,List<Mention> few,List<Mention> many,List<Hit> hits,boolean shape,boolean near){
-        for(Mention m:few)if(m.intro)return;
+        for(Mention m:few)if(m.intro||m.joint)return;
         String canon=many.get(0).name;int d=diff(canon,0,few.get(0).name);
         if(d<0||near&&share(sounds[canon.charAt(d)],sounds[few.get(0).name.charAt(d)]))return;
         for(Mention rare:few){
             int count=0;boolean named=false,role=false,twoRoles=false;String firstRole=null;
             for(Mention m:many){
-                if(Math.abs(m.start-rare.start)>DOCUMENT_TERM_DISTANCE)continue;
+                if(Math.abs(m.start-rare.start)>PERSON_TERM_DISTANCE)continue;
                 count++;named|=m.intro;
                 if(!m.role.isEmpty()){
                     role|=m.role.equals(rare.role);
@@ -1547,13 +1552,69 @@ final class TermMatcher {
             boolean crossRole=!shape&&few.size()==1&&canon.length()>=3&&d>0&&
                 BAD_STEM.indexOf(canon.charAt(0))<0&&!rare.role.isEmpty()&&twoRoles;
             if(crossRole&&!near&&count<4){
-                int raw=0,limit=Math.min(text.length()-canon.length(),rare.start+DOCUMENT_TERM_DISTANCE);
-                for(int at=text.indexOf(canon,Math.max(0,rare.start-DOCUMENT_TERM_DISTANCE));at>=0&&at<=limit;at=text.indexOf(canon,at+canon.length()))if(++raw>=4)break;
+                int raw=0,limit=Math.min(text.length()-canon.length(),rare.start+PERSON_TERM_DISTANCE);
+                for(int at=text.indexOf(canon,Math.max(0,rare.start-PERSON_TERM_DISTANCE));at>=0&&at<=limit;at=text.indexOf(canon,at+canon.length()))if(++raw>=4)break;
                 crossRole=raw>=4;
             }
             if(near&&!crossRole)continue;
             if(shape&&(!named||count<4||!role)||!named&&(count<2||canon.length()==2&&count<3||!role&&!crossRole))continue;
             hits.add(new Hit(rare.start,canon,d,ENTITY));
+        }
+    }
+
+    private static final String PERSON_LEFT_FOLLOW="是给对向把被让替帮找问喊叫看盯望";
+    private static final String PERSON_RIGHT_FOLLOW="的了着也都又就才却还把被在对向给和与跟说问笑看走跑拿放站坐点摇皱转回伸抬低瞪盯";
+    private void scanConfirmedPeople(String s,Scan doc,boolean[] custom,boolean[] exact,boolean[] literal,BooleanSupplier cancelled){
+        if(doc.people.isEmpty())return;
+        for(Map.Entry<String,List<Mention>> e:doc.people.entrySet()){
+            if(cancelled.getAsBoolean())return;
+            String canon=e.getKey();
+            int len=canon.length();
+            if(len<3||!plausiblePerson(canon)||BAD_STEM.indexOf(canon.charAt(0))>=0)continue;
+            List<Mention> mentions=e.getValue();
+            boolean hasIntro=false,twoRoles=false;String firstRole=null;
+            for(Mention m:mentions){
+                hasIntro|=m.intro;
+                if(!m.role.isEmpty()){
+                    if(firstRole==null)firstRole=m.role;
+                    else if(!firstRole.equals(m.role))twoRoles=true;
+                }
+            }
+            if(!hasIntro&&firstRole==null)continue;
+            int totalCanon=0;
+            for(int at=s.indexOf(canon);at>=0;at=s.indexOf(canon,at+len))if(++totalCanon>=4)break;
+            if(totalCanon<4)continue;
+            char surname=canon.charAt(0);
+            for(int at=s.indexOf(surname);at>=0&&at+len<=s.length();at=s.indexOf(surname,at+1)){
+                if(cancelled.getAsBoolean())return;
+                int d=-1;
+                for(int k=1;k<len;k++){
+                    char ch=s.charAt(at+k);
+                    if(ch!=canon.charAt(k)){
+                        if(d>=0||!han(ch)){d=-2;break;}
+                        d=k;
+                    }
+                }
+                if(d<=0)continue;
+                char bad=s.charAt(at+d);
+                if(!share(syllables[canon.charAt(d)],syllables[bad]))continue;
+                if(guarded(custom,exact,literal,at,at+len)||Proofreader.touchesIdentifier(s,at,at+len)||doc.occupied.get(at+d))continue;
+                boolean nearCanon=false;
+                for(Mention m:mentions){if(Math.abs(m.start-at)<=PERSON_TERM_DISTANCE){nearCanon=true;break;}}
+                if(!nearCanon)continue;
+                if(before(s,at,INTRO)||before(s,at,JOINT)||after(s,at+len,JOINT))continue;
+                boolean leftOk=edge(s,at-1)||before(s,at,SUBJECT)||before(s,at,OBJECT)||before(s,at,MOVE)
+                    ||(at>0&&PERSON_LEFT_FOLLOW.indexOf(s.charAt(at-1))>=0);
+                boolean rightOk=edge(s,at+len)||(at+len<s.length()&&PERSON_RIGHT_FOLLOW.indexOf(s.charAt(at+len))>=0);
+                if(!leftOk||!rightOk)continue;
+                if(knownPair(s.charAt(at+d-1),bad)||(d+1<len&&knownPair(bad,s.charAt(at+d+1))))continue;
+                String cand=s.substring(at,at+len);
+                if(s.indexOf(cand)!=at||s.indexOf(cand,at+1)>=0)continue;
+                boolean overlap=false;
+                for(Hit h:doc.hits){if(h.start<at+len&&at<h.end){overlap=true;break;}}
+                if(overlap)continue;
+                doc.hits.add(new Hit(at,canon,d,ENTITY));
+            }
         }
     }
 }
@@ -3504,9 +3565,9 @@ public class FloatingService extends Service {
         }
         final float temperature = fast ? 1f : storedTemperature;
         // 极速模式不使用模型；专业模式仅在开始纠错时加载模型，纠错结束后按使用间隔自适应保留30～120秒再释放。
-        float[] thDefaults = {0.74f, 0.74f, 0.75f, 0.75f, 0.78f};
+        float[] thDefaults = {0.80f, 0.80f, 0.75f, 0.75f, 0.82f};
         String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] thDefaultStrings = {"0.74", "0.74", "0.75", "0.75", "0.78"};
+        String[] thDefaultStrings = {"0.80", "0.80", "0.75", "0.75", "0.82"};
         float[] thValues = new float[5];
         boolean thReset = false;
         SharedPreferences.Editor thEditor = null;
@@ -5872,7 +5933,7 @@ public class MainActivity extends AppCompatActivity {
             // "所在的荥阳市/所在的省级政府"：所在的为定语结构。
             addProtectedTargetPattern("所在(的)");
             // "事发地/安葬地/犯罪地/居所地/到达地/出生地"等法律新闻高频地名复合词，地是名词语素。
-            addProtectedTargetPattern("(?:事发|安葬|犯罪|居所|出生|到达|施工|作案|聚会|比赛|考试|面试|办公|审判|服役|居住|集合|降落|停靠|事故|发案|征地|拆迁|旅游|度假|商业|工业|农业|法院)(地)");
+            addProtectedTargetPattern("(?:事发|安葬|犯罪|居所|出生|到达|施工|作案|聚会|比赛|考试|面试|办公|审判|服役|居住|集合|降落|停靠|事故|发案|征地|拆迁|旅游|度假|商业|工业|农业|法院|保护|来源|研发|发源|集散|原产|出产|主产|注册|户籍|栖息|繁殖|根据|发祥)(地)");
             // 常见"X地"名词：各地/基地/营地/工地/用地/产地/场地/园地/耕地/墓地等。
             addProtectedTargetPattern("(?:各|腹|属|领|圣|墓|基|营|驻|阵|工|用|宅|产|场|园|草|林|耕|湿|沙|盆|谷)(地)(?=[ 　]*[\\u4E00-\\u9FFF])");
             // "接地气/连接地气"：地气是名词。
@@ -5907,13 +5968,13 @@ public class MainActivity extends AppCompatActivity {
             // "再三地要求"：再三地作状语正确。
             addProtectedTargetPattern("再三(地)");
             // 句中状语"幸运地，/辛苦地，"：地字正确。
-            addProtectedTargetPattern("(?:幸运|辛苦|奇怪|突然|果然|居然|显然|自然|意外|遗憾|失望|无奈|悲哀|可怜|可悲|可笑|可怕|可惜|难得|恰好|凑巧|无意)(地)(?=[ 　]*[，,])");
+            addProtectedTargetPattern("(?:幸运|辛苦|奇怪|突然|果然|居然|显然|自然|意外|遗憾|失望|无奈|悲哀|可怜|可悲|可笑|可怕|可惜|难得|恰好|凑巧|无意|相对|典型)(地)(?=[ 　]*[，,])");
             // 拟声"噗"地一声：与"的一声"同为合法。
             addProtectedTargetPattern("(地)(?=一声)");
             // "梦幻般地起伏"：般+地+动词为状语结构。
             addProtectedTargetPattern("(?:般)(地)(?=[ 　]*(?:起伏|交错|流动|涌动|浮现|蔓延|展开|延伸|旋转|飞舞|飘荡|摇摆|闪烁|跳动|变化))");
             // 状态形容词/叠词后接“的，”作独立分句描写神态或状态（如“支支吾吾的，用一种急切的眼神看着……”），不误改为“地”。
-            addProtectedTargetPattern("(?:支支吾吾|吞吞吐吐|犹犹豫豫|扭扭捏捏|慌慌张张|磨磨蹭蹭|大大方方|认认真真|闷闷不乐|眼巴巴|直勾勾|笑吟吟|笑眯眯|笑嘻嘻|懒洋洋|气呼呼|委屈巴巴|可怜巴巴)(的)(?=[ 　]*[，,])");
+            addProtectedTargetPattern("(?:支支吾吾|吞吞吐吐|犹犹豫豫|磨磨蹭蹭|大大方方|认认真真|眼巴巴|笑吟吟|笑眯眯|笑嘻嘻|懒洋洋|委屈巴巴|可怜巴巴)(的)(?=[ 　]*[，,])");
             // 口语“往死里作”：指胡闹折腾，用“作”不用“做”。
             addProtectedTargetPattern("往死里(作)");
             // Three-platform shared additions; keep uncommon false positives in the exact whitelist.
@@ -6731,7 +6792,7 @@ public class MainActivity extends AppCompatActivity {
             while ((line = reader.readLine()) != null) parseTypoLine(line, words, exclusions);
         } catch (Exception error) { throw new IllegalStateException("错词库加载失败",error); }
         // 内置白名单：匹配整词后保护其中的五字，不截断前面开始的更长错词；用户白名单另有跨词保护。
-        for (String word : new String[]{"舒的", "怎的", "能的", "您的", "得得得", "得吃", "得逞", "折射得", "简单得只有", "简单得甚至", "去想的那些", "吊儿郎当的，", "来了个猛的", "来个猛的", "书里写的那般", "作甚", "下得山来", "十里地", "百里地", "几里地", "谈不到一块的", "同样地，", "长久的凝视", "没有书上写的那么", "眼见得", "漫长得没有", "出门得通过", "本地话", "当家做主", "做笔记", "做了标记", "做过的调整", "得道成仙", "得道了", "目的地", "断断续续地，", "支吾地回", "晓得初中", "药厂产的，", "实时的云", "可靠的网", "精确的图", "得脸的样子", "直得起腰杆", "领导的做派", "客气地挽留", "真诚地挽留", "知书达礼", "可造之材", "做了点评", "被绑的那", "承受的恐怕", "淡然的笑", "回避的过度热情", "化作一双眼睛", "离地越来越远", "晚饭得做", "裹上了绿色的布"}) { words.put(word, word); exclusions.remove(word); }
+        for (String word : new String[]{"舒的", "怎的", "能的", "您的", "得得得", "得吃", "得逞", "折射得", "简单得只有", "简单得甚至", "去想的那些", "吊儿郎当的，", "来了个猛的", "来个猛的", "书里写的那般", "作甚", "下得山来", "十里地", "百里地", "几里地", "谈不到一块的", "同样地，", "长久的凝视", "没有书上写的那么", "眼见得", "漫长得没有", "出门得通过", "本地话", "当家做主", "做笔记", "做了标记", "做过的调整", "得道成仙", "得道了", "目的地", "断断续续地，", "支吾地回", "晓得初中", "药厂产的，", "实时的云", "可靠的网", "精确的图", "得脸的样子", "直得起腰杆", "领导的做派", "客气地挽留", "真诚地挽留", "知书达礼", "可造之材", "做了点评", "被绑的那", "承受的恐怕", "淡然的笑", "回避的过度热情", "化作一双眼睛", "离地越来越远", "晚饭得做", "裹上了绿色的布", "得舒饮食"}) { words.put(word, word); exclusions.remove(word); }
         try {
             JSONObject custom = new JSONObject(context.getSharedPreferences("DededeConfig", MODE_PRIVATE).getString("custom_typos", "{}")); Iterator<String> keys = custom.keys();
             while (keys.hasNext()) { String source = keys.next(); if (source.isEmpty()) continue;
@@ -7925,13 +7986,15 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static synchronized void upgradeCorrectionDefaults(SharedPreferences sp) {
-        if (sp.getBoolean("hcam_unified_defaults_v3", false)) return;
+        if (sp.getBoolean("hcam_unified_defaults_v4", false)) return;
+        boolean migratedV3 = sp.getBoolean("hcam_unified_defaults_v3", false);
         boolean migratedV2 = sp.getBoolean("hcam_unified_defaults_v2", false);
         String[] keys = {"pro_temp", "pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] current = {"1.0", "0.74", "0.74", "0.75", "0.75", "0.78"};
+        String[] current = {"1.0", "0.80", "0.80", "0.75", "0.75", "0.82"};
         // Match whole historical default profiles. Never migrate individual fields
         // of a customized profile, including one first opened through the float service.
         String[][] previous = {
+            {"1.0", "0.74", "0.74", "0.75", "0.75", "0.78"},
             {"1.0", "0.72", "0.72", "0.75", "0.75", "0.78"},
             {"1.0", "0.7", "0.7", "0.75", "0.75", "0.75"},
             {"1.0", "0.68", "0.68", "0.74", "0.74", "0.74"},
@@ -7943,7 +8006,8 @@ public class MainActivity extends AppCompatActivity {
         };
         boolean untouched = false;
         for (String[] profile : previous) {
-            if (migratedV2 && profile != previous[0]) continue;
+            if (migratedV3 && profile != previous[0]) continue;
+            if (migratedV2 && profile != previous[0] && profile != previous[1]) continue;
             boolean matches = true;
             for (int i = 0; i < keys.length; i++) {
                 try {
@@ -7953,7 +8017,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (matches) { untouched = true; break; }
         }
-        SharedPreferences.Editor defaults = sp.edit().putBoolean("hcam_unified_defaults_v3", true).putBoolean("hcam_unified_defaults_v2", true)
+        SharedPreferences.Editor defaults = sp.edit().putBoolean("hcam_unified_defaults_v4", true).putBoolean("hcam_unified_defaults_v3", true).putBoolean("hcam_unified_defaults_v2", true)
                 .putBoolean("hcam_params_v1", true).putBoolean("hcam_v2_five", true).putBoolean("hcam_thresholds_20261011", true);
         if (untouched) for (int i = 0; i < keys.length; i++) defaults.putString(keys[i], current[i]);
         defaults.apply();
@@ -7970,7 +8034,7 @@ public class MainActivity extends AppCompatActivity {
         // 两种模式显示同一组专业参数；极速模式只禁用并置灰，不再换成另一套数字。
         editTemp.setText(temperature);
         String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-        String[] thDefaults = {"0.74", "0.74", "0.75", "0.75", "0.78"};
+        String[] thDefaults = {"0.80", "0.80", "0.75", "0.75", "0.82"};
         EditText[] thFields = {editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4};
         SharedPreferences.Editor thEditor = null;
         for (int i = 0; i < 5; i++) {
@@ -9918,7 +9982,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHelp() {
-        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过40万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.74、地0.74、得0.75、做0.75、作0.78。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原此类全部修改（n处）”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 模型检查过程中修改原文会中断检查；检查完成后可在改后文本中手动编辑或确认修订，未涉及的修订继续有效。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 编辑模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 回到顶部与错误定位：快速滑动时，下方会出现圆形箭头按钮，点击按钮即可回到顶部；点击上下的三角形按钮，可快速定位到上/下一个错误。方便查阅。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
+        String text = "【模式介绍】\n极速：不调用神经网络检查“的/地/得/做/作”；运行内置词库、规则和同音字统计纠错。速度最快（毫秒级），适合只想快速检查错别字与语病的场景。\n\n专业：比极速模式额外纠错“的地得做作”使用，速度较快（秒级）。\nHCAM模型是本作者自己设计，并从零训练＋微调的中文掩码模型。该模型会额外纠错“的地得”和“做作”。\n通常建议始终使用专业模式，除非你对“的地得做作”运用得如火纯青。\n\n注：不同手机的速度会有差异；模型也可能出现极少量误判，这是神经网络的通病，在所难免。\n\n单次纠错不建议超过40万字，可能会出现卡顿或闪退。\n\n【温度参数（仅专业模式）】\n控制AI判断的自信（果断）程度。\n• 允许范围：0.5～2.0；推荐默认值1.0。\n• 值越低（如0.5）：概率分布越尖锐，模型更激进，给出的置信度更高，修改量可能上升。\n• 值越高（如2.0）：概率分布越平缓，模型更保守，修改量可能下降。\n举例：0.8会给出更高的置信度，更不容易被阈值拦截。1.2会更保守，更容易被阈值拦截。\n• 温度不得低于0.5或高于2.0。\n\n【置信度拦截阈值（仅专业模式）】\n只有AI的置信度 ≥ 阈值时才修改，否则保留原字，防止过度纠错。\n• 推荐默认值：的0.80、地0.80、得0.75、做0.75、作0.82。阈值按模型预测的目标字应用，范围0～1。\n举例：设置为0.9时，模型修改的置信度超过0.9才会被保留并显示，否则忽略。\n\n【交互与拓展功能】\n• 手动修改：检查后，点击带下划线的字词即可手动修改或还原。选择“还原此类全部修改（n处）”可撤回全文命中同一规则的修改，或同一词语的相同替换。\n• 模型检查过程中修改原文会中断检查；检查完成后可在改后文本中手动编辑或确认修订，未涉及的修订继续有效。\n• 输入框展开：点击输入框右上角的展开按钮，可进入全屏输入编辑，支持可拖动滚动条、撤销、还原和首行缩进；完成后内容会自动同步回主输入框。\n• 编辑模式：长按底部纠错结果区域，即可展开便签编辑器进行全局修改，完成后支持直接导出。绿色的波浪线为系统或你修改过的文本（原在输出框中呈现红色）。\n• 字体大小与皮肤：点击标题栏“A”进入字体设置，可调节字体大小。底部彩色衣服可切换不同的界面皮肤。\n• 快速跳转：点击纠错清单中的序号 [1]，可以自动滚动定位至全文对应段落。\n• 回到顶部与错误定位：快速滑动时，下方会出现圆形箭头按钮，点击按钮即可回到顶部；点击上下的三角形按钮，可快速定位到上/下一个错误。方便查阅。\n• 一键粘贴：点击按钮快速读取剪贴板内容。（不建议一次性粘贴超过20万字，可能导致闪退）\n• 导入文件：支持txt、md、docx、pptx、pdf及图片格式(支持OCR识图)。\n  不建议一次导入多个过大的文件，可能导致使用卡顿。也不建议导入带有特定格式和排版（如表格类）的文件，会破坏原有排版。\n\n• 系统分享：在其他App中选中文本，点击分享并选择本App，即可跳转至系统进行纠错。\n• 历史记录：最多保存近50条。\n\n 【错词库】\n  手动定义规则，这些规则会在纠错中自动应用。\n  使用方法：\n1.白名单：\n在“原始文本”框输入例如“慢慢的”或“张三”，直接提交。等效于白名单，系统在遇到该词后不会再修改。\n  2.改错：在“修改后”里再添加文本（如：慢慢地），纠错时原始文本就会被自动修改。\n• 自定义规则优先级高于本系统。\n• 点“自定义错词库”右边的“导出”，即可将白名单和替换规则一起保存为TXT。换手机或换到电脑后，点“导入”选择这个文件，之前的自定义错词库和白名单可以无缝迁移。\n\n【悬浮窗】\n开启后支持后台随时随地纠错。长按悬浮球或点击面板右上角可同步至应用内继续操作。点击面板外可自动收起。\n\n【标点清理：】\n  当检测到包含复制残留的垃圾标点时会触发弹窗，允许自由清理提纯文本。\n\n• 其他：本App和内置模型均由 奇 制作与训练，非其他开源模型，无版权风险。本著作权归奇（qi）所有。想与作者私聊？公众号搜索：Li的信箱";
         int ui = Math.max(-3, Math.min(3, sp.getInt("font_offset_sys", 0))); TextView view = new TextView(this); view.setText(text); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14 + ui); view.setTextColor(0xFF333333); view.setLineSpacing(0, 1.2f); int padding = (int) (20 * getResources().getDisplayMetrics().density); view.setPadding(padding, padding / 2, padding, 0); ScrollView scroll = new ScrollView(this); scroll.addView(view); new AlertDialog.Builder(this).setTitle("使用说明").setView(scroll).setPositiveButton("知道了", null).show();
     }
 
@@ -9999,7 +10063,7 @@ public class MainActivity extends AppCompatActivity {
                 AppToast.show(this, "温度参数无效，已自动恢复为1.0（允许范围0.5～2.0）", Toast.LENGTH_LONG);
             }
             String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
-            String[] thDefaults = {"0.74", "0.74", "0.75", "0.75", "0.78"};
+            String[] thDefaults = {"0.80", "0.80", "0.75", "0.75", "0.82"};
             EditText[] thFields = {editThreshDe1, editThreshDe2, editThreshDe3, editThreshZuo, editThreshZuo4};
             boolean thReset = false; SharedPreferences.Editor thEditor = null;
             for (int i = 0; i < 5; i++) {
