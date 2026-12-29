@@ -13847,6 +13847,8 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 限 再城市化 0 在
 限 正黏病毒 1 粘
 限 脂本 0 之
+对 语語
+限 尝出 0 长
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
