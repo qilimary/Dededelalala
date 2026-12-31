@@ -241,7 +241,7 @@ public final class ProcessTextActivity extends Activity {
                         Intent out = new Intent();
                         out.putExtra(Intent.EXTRA_PROCESS_TEXT, result.cleanText);
                         setResult(RESULT_OK, out);
-                        AppToast.show(this, "纠错 Pro：已原地修正 " + result.errorCount + " 处", Toast.LENGTH_SHORT);
+                        AppToast.show(this, "已修正 " + result.errorCount + " 处", Toast.LENGTH_SHORT);
                     } else {
                         setResult(RESULT_CANCELED);
                         AppToast.show(this, "纠错 Pro：未发现需要修改的错误", Toast.LENGTH_SHORT);
