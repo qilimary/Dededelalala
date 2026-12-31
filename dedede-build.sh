@@ -7297,7 +7297,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long OCR_IDLE_RELEASE_MS = 180_000L;
     private static final String OCR_MODEL_STAMP = "ppocrv6-xnnpack-int8-v1";
     private static final Object OCR_LOCK = new Object();
-    private static final Runnable OCR_RELEASE_TASK = () -> AppExecutors.IO.execute(DocumentExtractor::releaseOcrModuleIfIdle);
+    private static final Runnable OCR_RELEASE_TASK = () -> AppExecutors.IO.execute(MainActivity::releaseOcrModuleIfIdle);
     private static final Pattern PUNCT_PATTERN_1 = Pattern.compile("(?<=[\\u4e00-\\u9fa5])\\.{2,6}(?=[\\u4e00-\\u9fa5]?)");
     private static final Pattern PUNCT_PATTERN_2 = Pattern.compile("(?<=[\\u4e00-\\u9fa5]?)\\.{2,6}(?=[\\u4e00-\\u9fa5])");
     private static final Pattern WORD_TEXT_PATTERN = Pattern.compile("<w:t[^>]*>(.*?)</w:t>", Pattern.DOTALL);
