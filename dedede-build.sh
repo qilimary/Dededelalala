@@ -137,6 +137,13 @@ cat > "app/src/main/AndroidManifest.xml" <<'DEDEDE_SOURCE_EOF'
         </receiver>
         <activity android:name=".FilePickerActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity="${applicationId}.filepicker" android:excludeFromRecents="true"/>
         <activity android:name=".SymbolCleanActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity="${applicationId}.symbolclean" android:excludeFromRecents="true"/>
+        <activity android:name=".ProcessTextActivity" android:label="纠错 Pro" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+        </activity>
         <service android:name=".FloatingService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-invoked persistent floating text correction overlay"/>
         </service>
@@ -145,6 +152,122 @@ cat > "app/src/main/AndroidManifest.xml" <<'DEDEDE_SOURCE_EOF'
 DEDEDE_SOURCE_EOF
 
 mkdir -p "app/src/main/java/com/app/dedede"
+cat > "app/src/main/java/com/app/dedede/ProcessTextActivity.java" <<'DEDEDE_SOURCE_EOF'
+package com.app.dedede;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * Handles Android system text-selection menu (ACTION_PROCESS_TEXT):
+ * - Editable fields: runs offline correction in background and replaces selection in-place.
+ * - Read-only pages: forwards selected text to MainActivity for interactive review.
+ */
+public final class ProcessTextActivity extends Activity {
+    private volatile boolean cancelled = false;
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Intent intent = getIntent();
+        if (intent == null || !Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+        CharSequence raw = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+        if (raw == null || raw.length() == 0) {
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+        final String text = raw.toString();
+        if (text.trim().isEmpty()) {
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+        boolean readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false);
+        if (readOnly) {
+            Intent openMain = new Intent(this, MainActivity.class);
+            openMain.setAction(Intent.ACTION_SEND);
+            openMain.setType("text/plain");
+            openMain.putExtra(Intent.EXTRA_TEXT, text);
+            openMain.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(openMain);
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+
+        final SharedPreferences sp = getSharedPreferences("DededeConfig", MODE_PRIVATE);
+        MainActivity.upgradeCorrectionDefaults(sp);
+        final boolean fast = sp.getBoolean("is_fast_mode", false);
+        float storedTemp = MainActivity.parseFloatSafe(sp.getString("pro_temp", "1.0"), Float.NaN);
+        final float temperature = fast ? 1.0f : (MainActivity.isTemperatureValid(storedTemp) ? storedTemp : 1.0f);
+        float[] thDefaults = {0.80f, 0.80f, 0.75f, 0.75f, 0.82f};
+        String[] thKeys = {"pro_th1", "pro_th2", "pro_th3", "pro_th4", "pro_th5"};
+        String[] thDefaultStrings = {"0.80", "0.80", "0.75", "0.75", "0.82"};
+        float[] thValues = new float[5];
+        for (int i = 0; i < 5; i++) {
+            float v = MainActivity.parseFloatSafe(sp.getString(thKeys[i], thDefaultStrings[i]), Float.NaN);
+            thValues[i] = (!fast && Float.isFinite(v) && v >= 0f && v <= 1f) ? v : thDefaults[i];
+        }
+        final float tDe = thValues[0], tDi = thValues[1], tDe3 = thValues[2], tZuo = thValues[3], tZuo4 = thValues[4];
+        if (!fast) MainActivity.noteProCorrectionStart(this);
+
+        AppToast.show(this, "纠错 Pro：正在检查选中文本……", Toast.LENGTH_SHORT);
+
+        AppExecutors.INFERENCE.execute(() -> {
+            boolean proAcquired = false;
+            try {
+                if (!fast) {
+                    proAcquired = MainActivity.acquireProEngine(this);
+                    if (!proAcquired) throw new IllegalStateException("专业 HCAM 模型加载失败：" + SecureAsset.lastErrorSummary());
+                }
+                CorrectionCore.Result result = CorrectionCore.run(text, fast, temperature, tDe, tDi, tDe3, tZuo, tZuo4, new CorrectionCore.Listener() {
+                    @Override public boolean isCancelled() { return cancelled || isFinishing() || isDestroyed(); }
+                    @Override public boolean wantsErrorMessages() { return false; }
+                    @Override public void onProgress(int current, int total, List<List<MainActivity.TextBlock>> completed, int errors, long elapsed) {}
+                    @Override public void onError(String message, boolean minimumDisplay) {}
+                });
+                AppExecutors.MAIN.post(() -> {
+                    if (cancelled || isFinishing() || isDestroyed()) return;
+                    if (result != null && result.cleanText != null && !result.cleanText.equals(text)) {
+                        Intent out = new Intent();
+                        out.putExtra(Intent.EXTRA_PROCESS_TEXT, result.cleanText);
+                        setResult(RESULT_OK, out);
+                        AppToast.show(this, "纠错 Pro：已原地修正 " + result.errorCount + " 处", Toast.LENGTH_SHORT);
+                    } else {
+                        setResult(RESULT_CANCELED);
+                        AppToast.show(this, "纠错 Pro：未发现需要修改的错误", Toast.LENGTH_SHORT);
+                    }
+                    finish();
+                });
+            } catch (Throwable ex) {
+                AppExecutors.MAIN.post(() -> {
+                    if (cancelled || isFinishing() || isDestroyed()) return;
+                    AppToast.show(this, "纠错失败：" + MainActivity.errorDetails(ex), Toast.LENGTH_LONG);
+                    setResult(RESULT_CANCELED);
+                    finish();
+                });
+            } finally {
+                if (proAcquired) MainActivity.releaseProEngine();
+            }
+        });
+    }
+
+    @Override protected void onDestroy() {
+        cancelled = true;
+        super.onDestroy();
+    }
+}
+DEDEDE_SOURCE_EOF
+
 cat > "app/src/main/java/com/app/dedede/LauncherUpgradeReceiver.java" <<'DEDEDE_SOURCE_EOF'
 package com.app.dedede;
 
@@ -11872,10 +11995,7 @@ public class MainActivity extends AppCompatActivity {
             int start=builder.length();appendReviewNumbers(builder,active);
             markers.add(new LiveMarker(start,builder.length(),target,targetLength));count[0]+=active.size();
             // Same text and styling helpers as the final checklist, but no edit actions until completion.
-            for (TextBlock block : group) {
-                if (isActiveCorrection(block)) appendCorrection(builder, block, false);
-                else builder.append(block.current);
-            }
+            appendCorrectionGroup(builder, group, false);
             builder.append('\n');
         }
     }
@@ -12206,10 +12326,7 @@ public class MainActivity extends AppCompatActivity {
                         @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     main.setSpan(jump, markerStart, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    for (TextBlock block : group) {
-                        if (isActiveCorrection(block)) appendCorrection(main, block, true);
-                        else main.append(block.current);
-                    }
+                    appendCorrectionGroup(main, group, true);
                     main.append('\n');
                 }
             }
@@ -12283,9 +12400,7 @@ public class MainActivity extends AppCompatActivity {
                         @Override public void updateDrawState(TextPaint paint) { paint.setColor(0xFF2196F3); paint.setUnderlineText(true); paint.setTypeface(TYPEFACE_MEDIUM); }
                     };
                     editor.setSpan(editorJump, editorMarkerStart, editorMarkerEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    for (TextBlock block : group) {
-                        if (isActiveCorrection(block)) appendCorrection(editor, block, false); else editor.append(block.current);
-                    }
+                    appendCorrectionGroup(editor, group, false);
                     editor.append('\n');
                     for (TextBlock block : errors) { TargetSpan target = editorTargets.get(block); if (target != null) link.targetSpans.add(target); }
                     currentClauseLinks.add(link);
@@ -12354,6 +12469,69 @@ public class MainActivity extends AppCompatActivity {
         if (TermMatcher.SUSPECTED_TYPO.equals(block.exp)) return block.current.equals(block.original);
         return !block.exp.startsWith("术语") && !block.exp.equals("正文实体一致性")
                 && !block.exp.equals("中英文标点混用") && !block.exp.equals("标点多余");
+    }
+
+    private void appendCorrectionGroup(SpannableStringBuilder builder, List<TextBlock> group, boolean clickable) {
+        int n = group.size();
+        for (int i = 0; i < n; i++) {
+            TextBlock block = group.get(i);
+            if (!isActiveCorrection(block)) {
+                builder.append(block.current);
+                continue;
+            }
+            if (block.current.equals(block.original)) {
+                appendCorrection(builder, block, clickable);
+                continue;
+            }
+            int j = i + 1;
+            while (j < n) {
+                TextBlock next = group.get(j);
+                if (isActiveCorrection(next) && !next.current.equals(next.original)) j++;
+                else break;
+            }
+            if (j == i + 1) appendCorrection(builder, block, clickable);
+            else { appendMergedCorrections(builder, group, i, j, clickable); i = j - 1; }
+        }
+    }
+
+    private void appendMergedCorrections(SpannableStringBuilder builder, List<TextBlock> group, int from, int to, boolean clickable) {
+        boolean hasReplacement = false;
+        int firstOldStart = builder.length();
+        for (int k = from; k < to; k++) {
+            TextBlock b = group.get(k);
+            if (!b.current.isEmpty()) hasReplacement = true;
+            int oldStart = builder.length();
+            builder.append(b.original);
+            if (b.type == 6) builder.setSpan(new ColoredStrikethroughSpan(0xFF9E9E9E, 0xFFE53935), oldStart, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            else { builder.setSpan(new StrikethroughSpan(), oldStart, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); builder.setSpan(new ForegroundColorSpan(0xFF9E9E9E), oldStart, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
+            if (b.current.isEmpty() && clickable) {
+                int[] delRange = normalizedRange(oldStart, builder.length());
+                builder.setSpan(createEditSpan(b), delRange[0], delRange[1], delRange[2]);
+            }
+        }
+        if (hasReplacement) {
+            builder.append(' ');
+            for (int k = from; k < to; k++) {
+                TextBlock b = group.get(k);
+                if (b.current.isEmpty()) continue;
+                int newStart = builder.length();
+                builder.append(b.current);
+                int[] range = normalizedRange(newStart, builder.length());
+                if (clickable) builder.setSpan(createEditSpan(b), range[0], range[1], range[2]);
+                else { builder.setSpan(new ForegroundColorSpan(b.userModified && !b.current.equals(b.original) ? 0xFF4CAF50 : 0xFFE53935), range[0], range[1], range[2]); builder.setSpan(new android.text.style.TypefaceSpan("sans-serif-medium"), range[0], range[1], range[2]); }
+            }
+        } else if (!clickable) {
+            TextBlock first = group.get(from);
+            int[] range = normalizedRange(firstOldStart, builder.length());
+            builder.setSpan(new ForegroundColorSpan(first.userModified && !first.current.equals(first.original) ? 0xFF4CAF50 : 0xFFE53935), range[0], range[1], range[2]);
+            builder.setSpan(new android.text.style.TypefaceSpan("sans-serif-medium"), range[0], range[1], range[2]);
+        }
+        for (int k = from; k < to; k++) {
+            TextBlock b = group.get(k);
+            if (!b.current.isEmpty() && !b.userModified && b.type == 1) appendSmallNote(builder, "置信度: " + String.format(Locale.getDefault(), "%.2f", b.conf));
+            else if (!b.current.isEmpty() && !b.userModified && b.type == 4) appendSmallNote(builder, "自定义");
+            else if (!b.current.isEmpty() && !b.userModified && showCorrectionNote(b)) appendSmallNote(builder, b.exp);
+        }
     }
 
     private void appendCorrection(SpannableStringBuilder builder, TextBlock block, boolean clickable) {
