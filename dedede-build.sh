@@ -28,32 +28,20 @@ test "$(stat -c%s "$CACHE/tokenizer.json")" -eq 327784
 cp "$CACHE/model.bin" hcam_model.bin
 cp "$CACHE/tokenizer.json" hcam_tokenizer.json
 
-OCR_CACHE="$CACHE/ocr/v6"
+OCR_CACHE="$CACHE/ocr/v6-pte"
 mkdir -p "$OCR_CACHE"
-OCR_DET_URL='https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx'
-OCR_DET_SHA='090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f'
-OCR_REC_URL='https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx'
-OCR_REC_SHA='6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884'
-OCR_DICT_URL='https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt'
-OCR_DICT_SHA='b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d'
-if ! echo "$OCR_DET_SHA  $OCR_CACHE/PP-OCRv6_det_small.onnx" | sha256sum -c --status 2>/dev/null; then
-  curl -fsSL --retry 3 --retry-delay 2 "$OCR_DET_URL" -o "$OCR_CACHE/PP-OCRv6_det_small.onnx"
+OCR_PTE_URL='https://huggingface.co/software-mansion/PP-OCRv6-ExecuTorch/resolve/main/xnnpack/pp_ocrv6_xnnpack_int8.pte'
+OCR_CHARSET_URL='https://huggingface.co/software-mansion/PP-OCRv6-ExecuTorch/resolve/main/charset.json'
+if [[ ! -s "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte" ]] || [[ "$(stat -c%s "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte")" -lt 15000000 ]]; then
+  curl -fsSL --retry 3 --retry-delay 2 "$OCR_PTE_URL" -o "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte.tmp"
+  mv "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte.tmp" "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte"
 fi
-if ! echo "$OCR_REC_SHA  $OCR_CACHE/PP-OCRv6_rec_small.onnx" | sha256sum -c --status 2>/dev/null; then
-  curl -fsSL --retry 3 --retry-delay 2 "$OCR_REC_URL" -o "$OCR_CACHE/PP-OCRv6_rec_small.onnx"
+if [[ ! -s "$OCR_CACHE/charset.json" ]] || [[ "$(stat -c%s "$OCR_CACHE/charset.json")" -lt 50000 ]]; then
+  curl -fsSL --retry 3 --retry-delay 2 "$OCR_CHARSET_URL" -o "$OCR_CACHE/charset.json.tmp"
+  mv "$OCR_CACHE/charset.json.tmp" "$OCR_CACHE/charset.json"
 fi
-if ! echo "$OCR_DICT_SHA  $OCR_CACHE/ppocrv6_dict.txt" | sha256sum -c --status 2>/dev/null; then
-  curl -fsSL --retry 3 --retry-delay 2 "$OCR_DICT_URL" -o "$OCR_CACHE/ppocrv6_dict.txt"
-fi
-echo "$OCR_DET_SHA  $OCR_CACHE/PP-OCRv6_det_small.onnx" | sha256sum -c
-echo "$OCR_REC_SHA  $OCR_CACHE/PP-OCRv6_rec_small.onnx" | sha256sum -c
-echo "$OCR_DICT_SHA  $OCR_CACHE/ppocrv6_dict.txt" | sha256sum -c
-
-RAPIDOCR_SRC="$CACHE/rapidocrlite"
-if [[ ! -f "$RAPIDOCR_SRC/CMakeLists.txt" ]]; then
-  rm -rf "$RAPIDOCR_SRC"
-  git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/RapidAI/RapidOCRLite.git "$RAPIDOCR_SRC"
-fi
+test "$(stat -c%s "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte")" -gt 15000000
+test "$(stat -c%s "$OCR_CACHE/charset.json")" -gt 50000
 test -s '错别字.txt'
 test -s app_icon.png
 mkdir -p ".ci"
@@ -120,8 +108,9 @@ cat > "app/proguard-rules.pro" <<'DEDEDE_SOURCE_EOF'
 -keepclasseswithmembers class * { native <methods>; }
 -keep class com.app.dedede.NativeSecurity { *; }
 
-# 保留 RapidOCRLite 原生 OCR JNI 入口。
--keep class com.app.dedede.RapidOcrNative { *; }
+# 保留 ExecuTorch OCR 原生前后处理 JNI 入口，并忽略 executorch-android 间接引用的编译期注解。
+-keep class com.app.dedede.OcrNative { *; }
+-dontwarn javax.annotation.**
 -dontwarn org.pytorch.**
 
 -keep class com.app.dedede.ModelEngine$BoolTensor { *; }
@@ -188,311 +177,427 @@ DEDEDE_SOURCE_EOF
 
 mkdir -p "app/src/main/cpp"
 rm -rf "app/src/main/cpp/rapidocrlite"
-cp -a "$RAPIDOCR_SRC" "app/src/main/cpp/rapidocrlite"
 cat > "app/src/main/cpp/CMakeLists.txt" <<'DEDEDE_SOURCE_EOF'
-cmake_minimum_required(VERSION 3.20)
-project("dedede" LANGUAGES C CXX)
-
-set(PPOCR_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(PPOCR_BUILD_STATIC ON CACHE BOOL "" FORCE)
-set(PPOCR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(PPOCR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(PPOCR_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
-set(PPOCR_ENABLE_METAL OFF CACHE BOOL "" FORCE)
-add_subdirectory(rapidocrlite EXCLUDE_FROM_ALL)
-
-if(TARGET RapidOCRLite::static)
-    set(DEDEDE_RAPIDOCR_TARGET RapidOCRLite::static)
-elseif(TARGET ppocr)
-    set(DEDEDE_RAPIDOCR_TARGET ppocr)
-else()
-    message(FATAL_ERROR "RapidOCRLite static library target not found")
-endif()
-
+cmake_minimum_required(VERSION 3.10.2)
+project("dedede")
 add_library(dedede SHARED pinyin_jni.cpp native-lib.cpp key-part-a.cpp key-part-b.cpp ocr_jni.cpp)
-target_compile_features(dedede PRIVATE cxx_std_20)
+target_compile_features(dedede PRIVATE cxx_std_17)
 target_compile_options(dedede PRIVATE -O3 -fvisibility=hidden -ffunction-sections -fdata-sections)
 find_library(log-lib log)
 find_library(jnigraphics-lib jnigraphics)
-target_link_libraries(dedede PRIVATE ${DEDEDE_RAPIDOCR_TARGET} ${log-lib} ${jnigraphics-lib} android -Wl,--gc-sections -Wl,--strip-all)
+target_link_libraries(dedede ${log-lib} ${jnigraphics-lib} android -Wl,--gc-sections -Wl,--strip-all)
 DEDEDE_SOURCE_EOF
 
 cat > "app/src/main/cpp/ocr_jni.cpp" <<'DEDEDE_SOURCE_EOF'
 #include <jni.h>
 #include <android/bitmap.h>
-#include <android/log.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <mutex>
-#include <string>
-#include <thread>
 #include <vector>
-
-#include "rapidocrlite/rapidocrlite.h"
 
 namespace {
 
-std::mutex g_ocr_error_mutex;
-std::string g_ocr_last_error;
-
-void setLastError(const std::string& msg) {
-    std::lock_guard<std::mutex> lock(g_ocr_error_mutex);
-    g_ocr_last_error = msg;
+inline int clampInt(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
 }
 
-std::string getLastError() {
-    std::lock_guard<std::mutex> lock(g_ocr_error_mutex);
-    return g_ocr_last_error;
-}
-
-std::string jstringToUtf8(JNIEnv* env, jstring value) {
-    if (!value) return "";
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    if (!chars) return "";
-    std::string out(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return out;
-}
-
-template <typename Item>
-void extractBoxBounds(const Item& item, int imgW, int imgH, int& left, int& top, int& right, int& bottom) {
-    left = 0;
-    top = 0;
-    right = imgW;
-    bottom = imgH;
-    if constexpr (requires { item.box[0][0]; item.box[0][1]; }) {
-        double minX = item.box[0][0], maxX = item.box[0][0];
-        double minY = item.box[0][1], maxY = item.box[0][1];
-        for (int k = 1; k < 4; ++k) {
-            minX = std::min(minX, static_cast<double>(item.box[k][0]));
-            maxX = std::max(maxX, static_cast<double>(item.box[k][0]));
-            minY = std::min(minY, static_cast<double>(item.box[k][1]));
-            maxY = std::max(maxY, static_cast<double>(item.box[k][1]));
-        }
-        left = static_cast<int>(std::lround(minX));
-        top = static_cast<int>(std::lround(minY));
-        right = static_cast<int>(std::lround(maxX));
-        bottom = static_cast<int>(std::lround(maxY));
-    } else if constexpr (requires { item.box[0].x; item.box[0].y; }) {
-        double minX = item.box[0].x, maxX = item.box[0].x;
-        double minY = item.box[0].y, maxY = item.box[0].y;
-        for (int k = 1; k < 4; ++k) {
-            minX = std::min(minX, static_cast<double>(item.box[k].x));
-            maxX = std::max(maxX, static_cast<double>(item.box[k].x));
-            minY = std::min(minY, static_cast<double>(item.box[k].y));
-            maxY = std::max(maxY, static_cast<double>(item.box[k].y));
-        }
-        left = static_cast<int>(std::lround(minX));
-        top = static_cast<int>(std::lround(minY));
-        right = static_cast<int>(std::lround(maxX));
-        bottom = static_cast<int>(std::lround(maxY));
-    } else if constexpr (requires { item.points[0].x; item.points[0].y; }) {
-        double minX = item.points[0].x, maxX = item.points[0].x;
-        double minY = item.points[0].y, maxY = item.points[0].y;
-        for (int k = 1; k < 4; ++k) {
-            minX = std::min(minX, static_cast<double>(item.points[k].x));
-            maxX = std::max(maxX, static_cast<double>(item.points[k].x));
-            minY = std::min(minY, static_cast<double>(item.points[k].y));
-            maxY = std::max(maxY, static_cast<double>(item.points[k].y));
-        }
-        left = static_cast<int>(std::lround(minX));
-        top = static_cast<int>(std::lround(minY));
-        right = static_cast<int>(std::lround(maxX));
-        bottom = static_cast<int>(std::lround(maxY));
-    } else if constexpr (requires { item.box[7]; }) {
-        double minX = item.box[0], maxX = item.box[0];
-        double minY = item.box[1], maxY = item.box[1];
-        for (int k = 1; k < 4; ++k) {
-            minX = std::min(minX, static_cast<double>(item.box[k * 2]));
-            maxX = std::max(maxX, static_cast<double>(item.box[k * 2]));
-            minY = std::min(minY, static_cast<double>(item.box[k * 2 + 1]));
-            maxY = std::max(maxY, static_cast<double>(item.box[k * 2 + 1]));
-        }
-        left = static_cast<int>(std::lround(minX));
-        top = static_cast<int>(std::lround(minY));
-        right = static_cast<int>(std::lround(maxX));
-        bottom = static_cast<int>(std::lround(maxY));
-    } else if constexpr (requires { item.left; item.top; item.right; item.bottom; }) {
-        left = static_cast<int>(std::lround(item.left));
-        top = static_cast<int>(std::lround(item.top));
-        right = static_cast<int>(std::lround(item.right));
-        bottom = static_cast<int>(std::lround(item.bottom));
-    }
-}
-
-template <typename Options>
-void configureOptions(Options& options) {
-    if constexpr (requires { options.backend = RPOCR_BACKEND_CPU; }) {
-        options.backend = RPOCR_BACKEND_CPU;
-    }
-    if constexpr (requires { options.use_cls = 0; }) {
-        options.use_cls = 0;
-    }
-    if constexpr (requires { options.rec_fast_mode = 1; }) {
-        options.rec_fast_mode = 1;
-    }
-    if constexpr (requires { options.det_limit_side_len = 1280; }) {
-        options.det_limit_side_len = 1280;
-    }
-    const int threads = std::min(4, std::max(1, static_cast<int>(std::thread::hardware_concurrency())));
-    if constexpr (requires { options.num_threads = threads; }) {
-        options.num_threads = threads;
-    } else if constexpr (requires { options.threads = threads; }) {
-        options.threads = threads;
-    }
-}
+struct TextBox {
+    int left;
+    int top;
+    int right;
+    int bottom;
+    int centerY() const { return top + (bottom - top) / 2; }
+    int height() const { return std::max(1, bottom - top); }
+};
 
 }  // namespace
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_app_dedede_RapidOcrNative_create(
-    JNIEnv* env, jclass, jstring jDetPath, jstring jRecPath, jstring jDictPath) {
-    const std::string detPath = jstringToUtf8(env, jDetPath);
-    const std::string recPath = jstringToUtf8(env, jRecPath);
-    const std::string dictPath = jstringToUtf8(env, jDictPath);
-    if (detPath.empty() || recPath.empty() || dictPath.empty()) {
-        setLastError("OCR model path is empty");
-        return 0;
-    }
-
-    rpocr_options options{};
-    rpocr_options_init(&options);
-    configureOptions(options);
-
-    rpocr_ocr* ocr = rpocr_create(detPath.c_str(), recPath.c_str(), dictPath.c_str(), &options);
-    if (!ocr) {
-        const char* err = rpocr_last_error();
-        setLastError(err && *err ? err : "rpocr_create returned null");
-        return 0;
-    }
-    setLastError("");
-    return reinterpret_cast<jlong>(ocr);
-}
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_com_app_dedede_RapidOcrNative_recognizeBitmap(
-    JNIEnv* env, jclass, jlong handle, jobject bitmap) {
-    if (handle == 0 || !bitmap) {
-        setLastError("Invalid OCR handle or bitmap");
-        return nullptr;
-    }
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_app_dedede_OcrNative_prepareDetInput(
+    JNIEnv* env, jclass, jobject bitmap, jint maxSide, jintArray outDims) {
+    if (!bitmap || !outDims) return nullptr;
 
     AndroidBitmapInfo info{};
-    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
-        setLastError("AndroidBitmap_getInfo failed");
-        return nullptr;
-    }
-    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width == 0 || info.height == 0) {
-        setLastError("Bitmap must be non-empty ARGB_8888");
-        return nullptr;
-    }
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return nullptr;
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width == 0 || info.height == 0) return nullptr;
 
     void* pixels = nullptr;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) {
-        setLastError("AndroidBitmap_lockPixels failed");
-        return nullptr;
-    }
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return nullptr;
 
-    const int width = static_cast<int>(info.width);
-    const int height = static_cast<int>(info.height);
+    const int origW = static_cast<int>(info.width);
+    const int origH = static_cast<int>(info.height);
     const size_t stride = static_cast<size_t>(info.stride);
-    std::vector<uint8_t> rgb(static_cast<size_t>(width) * static_cast<size_t>(height) * 3U);
+    const int limit = std::max(64, static_cast<int>(maxSide));
+
+    double ratio = 1.0;
+    const int maxDim = std::max(origW, origH);
+    if (maxDim > limit) {
+        ratio = static_cast<double>(limit) / static_cast<double>(maxDim);
+    }
+    const int newW = std::max(32, static_cast<int>(std::lround(origW * ratio)));
+    const int newH = std::max(32, static_cast<int>(std::lround(origH * ratio)));
+    const int padW = ((newW + 31) / 32) * 32;
+    const int padH = ((newH + 31) / 32) * 32;
+
+    const size_t planeSize = static_cast<size_t>(padW) * static_cast<size_t>(padH);
+    std::vector<float> tensor(planeSize * 3U, 0.0f);
+
+    // PP-OCRv6 det normalization: BGR order, ImageNet mean/std
+    constexpr float kMean0 = 0.485f, kMean1 = 0.456f, kMean2 = 0.406f;
+    constexpr float kInvStd0 = 1.0f / (0.229f * 255.0f);
+    constexpr float kInvStd1 = 1.0f / (0.224f * 255.0f);
+    constexpr float kInvStd2 = 1.0f / (0.225f * 255.0f);
+    constexpr float kMeanOverStd0 = kMean0 / 0.229f;
+    constexpr float kMeanOverStd1 = kMean1 / 0.224f;
+    constexpr float kMeanOverStd2 = kMean2 / 0.225f;
 
     const uint8_t* srcBase = static_cast<const uint8_t*>(pixels);
-    uint8_t* dst = rgb.data();
-    for (int y = 0; y < height; ++y) {
-        const uint8_t* row = srcBase + static_cast<size_t>(y) * stride;
-        for (int x = 0; x < width; ++x) {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4U;
-            dst[0] = px[0];
-            dst[1] = px[1];
-            dst[2] = px[2];
-            dst += 3;
+    float* ch0 = tensor.data();
+    float* ch1 = tensor.data() + planeSize;
+    float* ch2 = tensor.data() + planeSize * 2U;
+
+    const float scaleX = static_cast<float>(origW) / static_cast<float>(newW);
+    const float scaleY = static_cast<float>(origH) / static_cast<float>(newH);
+
+    for (int y = 0; y < newH; ++y) {
+        const float sy = (y + 0.5f) * scaleY - 0.5f;
+        const int y0 = clampInt(static_cast<int>(std::floor(sy)), 0, origH - 1);
+        const int y1 = std::min(y0 + 1, origH - 1);
+        const float fy = std::max(0.0f, sy - static_cast<float>(y0));
+        const float wy0 = 1.0f - fy;
+
+        const uint8_t* row0 = srcBase + static_cast<size_t>(y0) * stride;
+        const uint8_t* row1 = srcBase + static_cast<size_t>(y1) * stride;
+        const size_t dstRow = static_cast<size_t>(y) * static_cast<size_t>(padW);
+
+        for (int x = 0; x < newW; ++x) {
+            const float sx = (x + 0.5f) * scaleX - 0.5f;
+            const int x0 = clampInt(static_cast<int>(std::floor(sx)), 0, origW - 1);
+            const int x1 = std::min(x0 + 1, origW - 1);
+            const float fx = std::max(0.0f, sx - static_cast<float>(x0));
+            const float wx0 = 1.0f - fx;
+
+            const uint8_t* p00 = row0 + static_cast<size_t>(x0) * 4U;
+            const uint8_t* p01 = row0 + static_cast<size_t>(x1) * 4U;
+            const uint8_t* p10 = row1 + static_cast<size_t>(x0) * 4U;
+            const uint8_t* p11 = row1 + static_cast<size_t>(x1) * 4U;
+
+            const float w00 = wy0 * wx0;
+            const float w01 = wy0 * fx;
+            const float w10 = fy * wx0;
+            const float w11 = fy * fx;
+
+            // RGBA_8888 -> BGR channels (B=px[2], G=px[1], R=px[0])
+            const float b = w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2];
+            const float g = w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1];
+            const float r = w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0];
+
+            const size_t idx = dstRow + static_cast<size_t>(x);
+            ch0[idx] = b * kInvStd0 - kMeanOverStd0;
+            ch1[idx] = g * kInvStd1 - kMeanOverStd1;
+            ch2[idx] = r * kInvStd2 - kMeanOverStd2;
         }
     }
+
     AndroidBitmap_unlockPixels(env, bitmap);
 
-    rpocr_ocr* ocr = reinterpret_cast<rpocr_ocr*>(handle);
-    rpocr_image image = { width, height, rgb.data() };
+    jint dims[6] = {origW, origH, newW, newH, padW, padH};
+    env->SetIntArrayRegion(outDims, 0, 6, dims);
 
-    rpocr_result result{};
-    const int rc = rpocr_recognize(ocr, &image, &result);
-    if (rc != RPOCR_OK) {
-        const char* err = rpocr_last_error();
-        setLastError(err && *err ? err : ("rpocr_recognize failed: " + std::to_string(rc)));
-        rpocr_result_free(&result);
-        return nullptr;
-    }
-
-    jclass stringClass = env->FindClass("java/lang/String");
-    if (!stringClass) {
-        rpocr_result_free(&result);
-        setLastError("Failed to resolve java/lang/String");
-        return nullptr;
-    }
-
-    const size_t count = static_cast<size_t>(result.count > 0 ? result.count : 0);
-    jobjectArray out = env->NewObjectArray(static_cast<jsize>(count), stringClass, nullptr);
-    if (!out) {
-        rpocr_result_free(&result);
-        setLastError("Failed to allocate OCR result array");
-        return nullptr;
-    }
-
-    for (size_t i = 0; i < count; ++i) {
-        const auto& item = result.items[i];
-        std::string text = item.text ? item.text : "";
-        for (char& ch : text) {
-            if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
-        }
-        int left = 0, top = 0, right = width, bottom = height;
-        extractBoxBounds(item, width, height, left, top, right, bottom);
-        std::string encoded = std::to_string(left) + "\t" + std::to_string(top) + "\t"
-            + std::to_string(right) + "\t" + std::to_string(bottom) + "\t" + text;
-        jstring jLine = env->NewStringUTF(encoded.c_str());
-        if (jLine) {
-            env->SetObjectArrayElement(out, static_cast<jsize>(i), jLine);
-            env->DeleteLocalRef(jLine);
-        }
-    }
-
-    rpocr_result_free(&result);
-    setLastError("");
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(tensor.size()));
+    if (!out) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(tensor.size()), tensor.data());
     return out;
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_app_dedede_RapidOcrNative_destroy(JNIEnv*, jclass, jlong handle) {
-    if (handle != 0) {
-        rpocr_destroy(reinterpret_cast<rpocr_ocr*>(handle));
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_app_dedede_OcrNative_extractBoxesFromProbMap(
+    JNIEnv* env, jclass, jfloatArray jProbMap,
+    jint outW, jint outH, jint padW, jint padH, jint newW, jint newH, jint origW, jint origH,
+    jfloat thresh, jfloat boxThresh, jfloat unclipRatio) {
+    if (!jProbMap || outW <= 0 || outH <= 0 || padW <= 0 || padH <= 0 || newW <= 0 || newH <= 0) {
+        return env->NewIntArray(0);
     }
+    const jsize mapLen = env->GetArrayLength(jProbMap);
+    const size_t expected = static_cast<size_t>(outW) * static_cast<size_t>(outH);
+    if (static_cast<size_t>(mapLen) < expected) {
+        return env->NewIntArray(0);
+    }
+
+    jfloat* prob = env->GetFloatArrayElements(jProbMap, nullptr);
+    if (!prob) return env->NewIntArray(0);
+
+    const int validW = std::min<int>(outW, static_cast<int>(std::ceil(static_cast<double>(newW) * outW / padW)));
+    const int validH = std::min<int>(outH, static_cast<int>(std::ceil(static_cast<double>(newH) * outH / padH)));
+    const double scaleX = static_cast<double>(origW) / (static_cast<double>(newW) * outW / padW);
+    const double scaleY = static_cast<double>(origH) / (static_cast<double>(newH) * outH / padH);
+
+    std::vector<uint8_t> visited(expected, 0);
+    std::vector<int> queue;
+    queue.reserve(1024);
+    std::vector<TextBox> boxes;
+
+    for (int y = 0; y < validH; ++y) {
+        const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(outW);
+        for (int x = 0; x < validW; ++x) {
+            const size_t startIdx = rowOff + static_cast<size_t>(x);
+            if (visited[startIdx] || prob[startIdx] < thresh) continue;
+
+            visited[startIdx] = 1;
+            queue.clear();
+            queue.push_back(static_cast<int>(startIdx));
+
+            int minX = x, maxX = x, minY = y, maxY = y;
+            double probSum = 0.0;
+            size_t head = 0;
+
+            while (head < queue.size()) {
+                const int cur = queue[head++];
+                const int cx = cur % outW;
+                const int cy = cur / outW;
+                probSum += static_cast<double>(prob[cur]);
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                if (cx > 0) {
+                    const int ni = cur - 1;
+                    if (!visited[ni] && prob[ni] >= thresh) { visited[ni] = 1; queue.push_back(ni); }
+                }
+                if (cx + 1 < validW) {
+                    const int ni = cur + 1;
+                    if (!visited[ni] && prob[ni] >= thresh) { visited[ni] = 1; queue.push_back(ni); }
+                }
+                if (cy > 0) {
+                    const int ni = cur - outW;
+                    if (!visited[ni] && prob[ni] >= thresh) { visited[ni] = 1; queue.push_back(ni); }
+                }
+                if (cy + 1 < validH) {
+                    const int ni = cur + outW;
+                    if (!visited[ni] && prob[ni] >= thresh) { visited[ni] = 1; queue.push_back(ni); }
+                }
+            }
+
+            const int count = static_cast<int>(queue.size());
+            if (count < 10) continue;
+            const double meanProb = probSum / static_cast<double>(count);
+            if (meanProb < static_cast<double>(boxThresh)) continue;
+
+            const double bw = static_cast<double>(maxX - minX + 1);
+            const double bh = static_cast<double>(maxY - minY + 1);
+            if (bw < 3.0 || bh < 3.0) continue;
+
+            // DBNet unclip expansion
+            const double dist = (bw * bh * static_cast<double>(unclipRatio)) / (2.0 * (bw + bh));
+            const int left = clampInt(static_cast<int>(std::floor((minX - dist) * scaleX)), 0, origW - 1);
+            const int top = clampInt(static_cast<int>(std::floor((minY - dist) * scaleY)), 0, origH - 1);
+            const int right = clampInt(static_cast<int>(std::ceil((maxX + 1 + dist) * scaleX)), left + 1, origW);
+            const int bottom = clampInt(static_cast<int>(std::ceil((maxY + 1 + dist) * scaleY)), top + 1, origH);
+
+            if (right - left >= 4 && bottom - top >= 4) {
+                boxes.push_back(TextBox{left, top, right, bottom});
+            }
+        }
+    }
+
+    env->ReleaseFloatArrayElements(jProbMap, prob, JNI_ABORT);
+
+    // Sort in reading order: top-to-bottom, then left-to-right for boxes on the same line
+    std::sort(boxes.begin(), boxes.end(), [](const TextBox& a, const TextBox& b) {
+        return a.centerY() < b.centerY();
+    });
+    for (size_t i = 0; i < boxes.size(); ) {
+        size_t j = i + 1;
+        int lineCy = boxes[i].centerY();
+        int lineH = boxes[i].height();
+        while (j < boxes.size()) {
+            const int tol = std::max(8, static_cast<int>(std::min(lineH, boxes[j].height()) * 0.5f));
+            if (std::abs(boxes[j].centerY() - lineCy) <= tol) {
+                ++j;
+            } else {
+                break;
+            }
+        }
+        if (j - i > 1) {
+            std::sort(boxes.begin() + static_cast<ptrdiff_t>(i),
+                      boxes.begin() + static_cast<ptrdiff_t>(j),
+                      [](const TextBox& a, const TextBox& b) { return a.left < b.left; });
+        }
+        i = j;
+    }
+
+    std::vector<jint> flat;
+    flat.reserve(boxes.size() * 4U);
+    for (const auto& b : boxes) {
+        flat.push_back(b.left);
+        flat.push_back(b.top);
+        flat.push_back(b.right);
+        flat.push_back(b.bottom);
+    }
+
+    jintArray out = env->NewIntArray(static_cast<jsize>(flat.size()));
+    if (!out) return nullptr;
+    if (!flat.empty()) {
+        env->SetIntArrayRegion(out, 0, static_cast<jsize>(flat.size()), flat.data());
+    }
+    return out;
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_app_dedede_RapidOcrNative_lastError(JNIEnv* env, jclass) {
-    const std::string err = getLastError();
-    return env->NewStringUTF(err.c_str());
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_app_dedede_OcrNative_prepareRecInput(
+    JNIEnv* env, jclass, jobject bitmap, jint left, jint top, jint right, jint bottom, jintArray outDims) {
+    if (!bitmap || !outDims) return nullptr;
+
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return nullptr;
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width == 0 || info.height == 0) return nullptr;
+
+    const int origW = static_cast<int>(info.width);
+    const int origH = static_cast<int>(info.height);
+    const int x0c = clampInt(left, 0, origW - 1);
+    const int y0c = clampInt(top, 0, origH - 1);
+    const int x1c = clampInt(right, x0c + 1, origW);
+    const int y1c = clampInt(bottom, y0c + 1, origH);
+    const int cropW = x1c - x0c;
+    const int cropH = y1c - y0c;
+
+    constexpr int kRecH = 48;
+    int recW = static_cast<int>(std::ceil(static_cast<double>(cropW) * kRecH / static_cast<double>(cropH)));
+    recW = clampInt(((recW + 3) / 4) * 4, 16, 2048);
+
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return nullptr;
+
+    const size_t stride = static_cast<size_t>(info.stride);
+    const size_t planeSize = static_cast<size_t>(kRecH) * static_cast<size_t>(recW);
+    std::vector<float> tensor(planeSize * 3U, 0.0f);
+
+    const uint8_t* srcBase = static_cast<const uint8_t*>(pixels);
+    float* ch0 = tensor.data();
+    float* ch1 = tensor.data() + planeSize;
+    float* ch2 = tensor.data() + planeSize * 2U;
+
+    const float scaleX = static_cast<float>(cropW) / static_cast<float>(recW);
+    const float scaleY = static_cast<float>(cropH) / static_cast<float>(kRecH);
+    constexpr float kScale = 1.0f / 127.5f;
+
+    for (int y = 0; y < kRecH; ++y) {
+        const float sy = (y + 0.5f) * scaleY - 0.5f;
+        const int iy0 = y0c + clampInt(static_cast<int>(std::floor(sy)), 0, cropH - 1);
+        const int iy1 = std::min(iy0 + 1, y1c - 1);
+        const float fy = std::max(0.0f, sy - static_cast<float>(iy0 - y0c));
+        const float wy0 = 1.0f - fy;
+
+        const uint8_t* row0 = srcBase + static_cast<size_t>(iy0) * stride;
+        const uint8_t* row1 = srcBase + static_cast<size_t>(iy1) * stride;
+        const size_t dstRow = static_cast<size_t>(y) * static_cast<size_t>(recW);
+
+        for (int x = 0; x < recW; ++x) {
+            const float sx = (x + 0.5f) * scaleX - 0.5f;
+            const int ix0 = x0c + clampInt(static_cast<int>(std::floor(sx)), 0, cropW - 1);
+            const int ix1 = std::min(ix0 + 1, x1c - 1);
+            const float fx = std::max(0.0f, sx - static_cast<float>(ix0 - x0c));
+            const float wx0 = 1.0f - fx;
+
+            const uint8_t* p00 = row0 + static_cast<size_t>(ix0) * 4U;
+            const uint8_t* p01 = row0 + static_cast<size_t>(ix1) * 4U;
+            const uint8_t* p10 = row1 + static_cast<size_t>(ix0) * 4U;
+            const uint8_t* p11 = row1 + static_cast<size_t>(ix1) * 4U;
+
+            const float w00 = wy0 * wx0;
+            const float w01 = wy0 * fx;
+            const float w10 = fy * wx0;
+            const float w11 = fy * fx;
+
+            // BGR order, (px / 255.0 - 0.5) / 0.5 == px / 127.5 - 1.0
+            const float b = w00 * p00[2] + w01 * p01[2] + w10 * p10[2] + w11 * p11[2];
+            const float g = w00 * p00[1] + w01 * p01[1] + w10 * p10[1] + w11 * p11[1];
+            const float r = w00 * p00[0] + w01 * p01[0] + w10 * p10[0] + w11 * p11[0];
+
+            const size_t idx = dstRow + static_cast<size_t>(x);
+            ch0[idx] = b * kScale - 1.0f;
+            ch1[idx] = g * kScale - 1.0f;
+            ch2[idx] = r * kScale - 1.0f;
+        }
+    }
+
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    jint dims[2] = {recW, kRecH};
+    env->SetIntArrayRegion(outDims, 0, 2, dims);
+
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(tensor.size()));
+    if (!out) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(tensor.size()), tensor.data());
+    return out;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_app_dedede_OcrNative_decodeCtcArgmax(
+    JNIEnv* env, jclass, jfloatArray jProbs, jint timeSteps, jint numClasses) {
+    if (!jProbs || timeSteps <= 0 || numClasses <= 1) return env->NewIntArray(0);
+    const jsize len = env->GetArrayLength(jProbs);
+    if (static_cast<size_t>(len) < static_cast<size_t>(timeSteps) * static_cast<size_t>(numClasses)) {
+        return env->NewIntArray(0);
+    }
+
+    jfloat* probs = env->GetFloatArrayElements(jProbs, nullptr);
+    if (!probs) return env->NewIntArray(0);
+
+    std::vector<jint> tokens;
+    tokens.reserve(static_cast<size_t>(timeSteps));
+    int prevIdx = 0;
+
+    for (int t = 0; t < timeSteps; ++t) {
+        const float* row = probs + static_cast<size_t>(t) * static_cast<size_t>(numClasses);
+        int bestIdx = 0;
+        float bestVal = row[0];
+        for (int c = 1; c < numClasses; ++c) {
+            if (row[c] > bestVal) {
+                bestVal = row[c];
+                bestIdx = c;
+            }
+        }
+        if (bestIdx != 0 && bestIdx != prevIdx) {
+            tokens.push_back(bestIdx);
+        }
+        prevIdx = bestIdx;
+    }
+
+    env->ReleaseFloatArrayElements(jProbs, probs, JNI_ABORT);
+
+    jintArray out = env->NewIntArray(static_cast<jsize>(tokens.size()));
+    if (!out) return nullptr;
+    if (!tokens.empty()) {
+        env->SetIntArrayRegion(out, 0, static_cast<jsize>(tokens.size()), tokens.data());
+    }
+    return out;
 }
 DEDEDE_SOURCE_EOF
 
 mkdir -p "app/src/main/java/com/app/dedede"
-cat > "app/src/main/java/com/app/dedede/RapidOcrNative.java" <<'DEDEDE_SOURCE_EOF'
+cat > "app/src/main/java/com/app/dedede/OcrNative.java" <<'DEDEDE_SOURCE_EOF'
 package com.app.dedede;
 
 import android.graphics.Bitmap;
 
-final class RapidOcrNative {
+final class OcrNative {
     static {
         System.loadLibrary("dedede");
     }
 
-    private RapidOcrNative() {}
+    private OcrNative() {}
 
-    static native long create(String detPath, String recPath, String dictPath);
-    static native String[] recognizeBitmap(long handle, Bitmap bitmap);
-    static native void destroy(long handle);
-    static native String lastError();
+    static native float[] prepareDetInput(Bitmap bitmap, int maxSide, int[] outDims);
+    static native int[] extractBoxesFromProbMap(
+            float[] probMap,
+            int outW, int outH, int padW, int padH, int newW, int newH, int origW, int origH,
+            float thresh, float boxThresh, float unclipRatio
+    );
+    static native float[] prepareRecInput(Bitmap bitmap, int left, int top, int right, int bottom, int[] outDims);
+    static native int[] decodeCtcArgmax(float[] probs, int timeSteps, int numClasses);
 }
 DEDEDE_SOURCE_EOF
 
@@ -5292,9 +5397,11 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.pytorch.executorch.EValue;
+import org.pytorch.executorch.Module;
+import org.pytorch.executorch.Tensor;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -7146,8 +7253,9 @@ public class MainActivity extends AppCompatActivity {
         Context app = context.getApplicationContext(); AppExecutors.INFERENCE.execute(() -> {try{loadTypoMap(app);}catch(Throwable error){showModelError(errorDetails(error));}});
     }
 
-    private static volatile long rapidOcrHandle = 0L;
-    private static final String OCR_MODEL_STAMP = "ppocrv6-small-v1";
+    private static volatile Module ocrModule = null;
+    private static volatile String[] ocrCharset = null;
+    private static final String OCR_MODEL_STAMP = "ppocrv6-xnnpack-int8-v1";
     private static final Object OCR_LOCK = new Object();
     private static final Pattern PUNCT_PATTERN_1 = Pattern.compile("(?<=[\\u4e00-\\u9fa5])\\.{2,6}(?=[\\u4e00-\\u9fa5]?)");
     private static final Pattern PUNCT_PATTERN_2 = Pattern.compile("(?<=[\\u4e00-\\u9fa5]?)\\.{2,6}(?=[\\u4e00-\\u9fa5])");
@@ -7162,6 +7270,10 @@ public class MainActivity extends AppCompatActivity {
     private static final int OCR_MIN_CORE_HEIGHT = 900;
     private static final int OCR_CHUNK_OVERLAP = 220;
     private static final int OCR_SPLIT_SEARCH_RADIUS = 320;
+    private static final int OCR_DET_MAX_SIDE = 1280;
+    private static final float OCR_DET_THRESH = 0.30f;
+    private static final float OCR_DET_BOX_THRESH = 0.55f;
+    private static final float OCR_DET_UNCLIP_RATIO = 1.55f;
     private static final long MAX_PDF_RENDER_PIXELS = 12_000_000L;
 
     private static final class OcrLineResult {
@@ -7211,15 +7323,43 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private static long ensureRapidOcrHandle(Context context) throws Exception {
-        long local = rapidOcrHandle;
-        if (local != 0L) return local;
+    private static String[] loadOcrCharset(File charsetFile) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(charsetFile.length(), 262144L));
+        try (FileInputStream fis = new FileInputStream(charsetFile)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
+        }
+        String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+        if (raw.startsWith("[")) {
+            JSONArray arr = new JSONArray(raw);
+            String[] out = new String[arr.length()];
+            for (int i = 0; i < arr.length(); i++) out[i] = arr.optString(i, "");
+            return out;
+        }
+        if (raw.startsWith("{")) {
+            JSONObject obj = new JSONObject(raw);
+            JSONArray arr = obj.optJSONArray("charset");
+            if (arr == null) arr = obj.optJSONArray("chars");
+            if (arr == null) arr = obj.optJSONArray("tokens");
+            if (arr != null) {
+                String[] out = new String[arr.length()];
+                for (int i = 0; i < arr.length(); i++) out[i] = arr.optString(i, "");
+                return out;
+            }
+        }
+        return raw.split("\\r?\\n");
+    }
+
+    private static Module ensureOcrModule(Context context) throws Exception {
+        Module local = ocrModule;
+        if (local != null && ocrCharset != null) return local;
         synchronized (OCR_LOCK) {
-            local = rapidOcrHandle;
-            if (local != 0L) return local;
+            local = ocrModule;
+            if (local != null && ocrCharset != null) return local;
             if (context == null) throw new IOException("OCR上下文不可用");
             Context app = context.getApplicationContext();
-            File dir = new File(app.getFilesDir(), "ocr/v6");
+            File dir = new File(app.getFilesDir(), "ocr/v6-pte");
             File stampFile = new File(dir, ".version");
             boolean needRefresh = true;
             if (stampFile.isFile()) {
@@ -7228,24 +7368,24 @@ public class MainActivity extends AppCompatActivity {
                     if (OCR_MODEL_STAMP.equals(s)) needRefresh = false;
                 } catch (Throwable ignored) {}
             }
-            File detFile = new File(dir, "PP-OCRv6_det_small.onnx");
-            File recFile = new File(dir, "PP-OCRv6_rec_small.onnx");
-            File dictFile = new File(dir, "ppocrv6_dict.txt");
-            extractAssetIfNeeded(app, "ocr/v6/PP-OCRv6_det_small.onnx", detFile, needRefresh);
-            extractAssetIfNeeded(app, "ocr/v6/PP-OCRv6_rec_small.onnx", recFile, needRefresh);
-            extractAssetIfNeeded(app, "ocr/v6/ppocrv6_dict.txt", dictFile, needRefresh);
+            File pteFile = new File(dir, "pp_ocrv6_xnnpack_int8.pte");
+            File charsetFile = new File(dir, "charset.json");
+            extractAssetIfNeeded(app, "ocr/v6-pte/pp_ocrv6_xnnpack_int8.pte", pteFile, needRefresh);
+            extractAssetIfNeeded(app, "ocr/v6-pte/charset.json", charsetFile, needRefresh);
             if (needRefresh) {
                 try (FileOutputStream fos = new FileOutputStream(stampFile)) {
                     fos.write(OCR_MODEL_STAMP.getBytes(StandardCharsets.UTF_8));
                 } catch (Throwable ignored) {}
             }
-            long created = RapidOcrNative.create(detFile.getAbsolutePath(), recFile.getAbsolutePath(), dictFile.getAbsolutePath());
-            if (created == 0L) {
-                String err = RapidOcrNative.lastError();
-                throw new IOException("PP-OCRv6初始化失败：" + (err == null || err.isEmpty() ? "未知错误" : err));
+            String[] loadedCharset = loadOcrCharset(charsetFile);
+            if (loadedCharset == null || loadedCharset.length == 0) {
+                throw new IOException("OCR词表为空");
             }
-            rapidOcrHandle = created;
-            return created;
+            int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
+            Module loaded = Module.load(pteFile.getAbsolutePath(), Module.LOAD_MODE_MMAP, threads);
+            ocrCharset = loadedCharset;
+            ocrModule = loaded;
+            return loaded;
         }
     }
 
@@ -7264,8 +7404,10 @@ public class MainActivity extends AppCompatActivity {
     private static List<OcrLineResult> recognizeBitmapLines(Bitmap bitmap, Context context, int globalOffsetY, int fallbackCenterY, java.util.function.BooleanSupplier cancelled) throws Exception {
         synchronized (OCR_LOCK) {
             if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
-            long handle = ensureRapidOcrHandle(context);
+            Module module = ensureOcrModule(context);
+            String[] charset = ocrCharset;
             if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
+
             Bitmap working = bitmap;
             boolean copied = false;
             if (bitmap.getConfig() != Bitmap.Config.ARGB_8888) {
@@ -7274,29 +7416,88 @@ public class MainActivity extends AppCompatActivity {
                 copied = true;
             }
             try {
-                String[] rawLines = RapidOcrNative.recognizeBitmap(handle, working);
-                if (rawLines == null) {
-                    String err = RapidOcrNative.lastError();
-                    throw new IOException("PP-OCRv6识别失败：" + (err == null || err.isEmpty() ? "未知错误" : err));
+                int[] detDims = new int[6];
+                float[] detInput = OcrNative.prepareDetInput(working, OCR_DET_MAX_SIDE, detDims);
+                if (detInput == null) throw new IOException("OCR检测输入准备失败");
+                int origW = detDims[0], origH = detDims[1];
+                int newW = detDims[2], newH = detDims[3];
+                int padW = detDims[4], padH = detDims[5];
+
+                EValue[] detOut = module.execute("detect", EValue.from(Tensor.fromBlob(detInput, new long[]{1, 3, padH, padW})));
+                if (detOut == null || detOut.length == 0 || detOut[0] == null) {
+                    throw new IOException("PP-OCRv6检测无输出");
                 }
-                List<OcrLineResult> lines = new ArrayList<>(rawLines.length);
-                for (String raw : rawLines) {
-                    if (raw == null || raw.isEmpty()) continue;
-                    int t1 = raw.indexOf('\t');
-                    int t2 = t1 >= 0 ? raw.indexOf('\t', t1 + 1) : -1;
-                    int t3 = t2 >= 0 ? raw.indexOf('\t', t2 + 1) : -1;
-                    int t4 = t3 >= 0 ? raw.indexOf('\t', t3 + 1) : -1;
-                    if (t4 < 0) continue;
-                    String text = raw.substring(t4 + 1).trim();
+                Tensor probTensor = detOut[0].toTensor();
+                long[] probShape = probTensor.shape();
+                if (probShape == null || probShape.length < 2) {
+                    throw new IOException("PP-OCRv6检测输出形状异常");
+                }
+                int outH = (int) probShape[probShape.length - 2];
+                int outW = (int) probShape[probShape.length - 1];
+                float[] probMap = probTensor.getDataAsFloatArray();
+
+                int[] boxes = OcrNative.extractBoxesFromProbMap(
+                        probMap, outW, outH, padW, padH, newW, newH, origW, origH,
+                        OCR_DET_THRESH, OCR_DET_BOX_THRESH, OCR_DET_UNCLIP_RATIO
+                );
+                List<OcrLineResult> lines = new ArrayList<>();
+                if (boxes == null || boxes.length < 4) return lines;
+
+                int[] recDims = new int[2];
+                StringBuilder sb = new StringBuilder(64);
+                int boxCount = boxes.length / 4;
+                for (int i = 0; i < boxCount; i++) {
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        throw new java.util.concurrent.CancellationException("OCR已取消");
+                    }
+                    int left = boxes[i * 4];
+                    int top = boxes[i * 4 + 1];
+                    int right = boxes[i * 4 + 2];
+                    int bottom = boxes[i * 4 + 3];
+
+                    float[] recInput = OcrNative.prepareRecInput(working, left, top, right, bottom, recDims);
+                    if (recInput == null) continue;
+                    int recW = recDims[0], recH = recDims[1];
+
+                    EValue[] recOut = module.execute("recognize", EValue.from(Tensor.fromBlob(recInput, new long[]{1, 3, recH, recW})));
+                    if (recOut == null || recOut.length == 0 || recOut[0] == null) continue;
+                    Tensor recTensor = recOut[0].toTensor();
+                    long[] recShape = recTensor.shape();
+                    if (recShape == null || recShape.length < 2) continue;
+                    int timeSteps = (int) recShape[recShape.length - 2];
+                    int numClasses = (int) recShape[recShape.length - 1];
+                    int[] tokens = OcrNative.decodeCtcArgmax(recTensor.getDataAsFloatArray(), timeSteps, numClasses);
+                    if (tokens == null || tokens.length == 0) continue;
+
+                    sb.setLength(0);
+                    for (int tok : tokens) {
+                        int idx = tok - 1;
+                        if (idx >= 0 && idx < charset.length) {
+                            sb.append(charset[idx]);
+                        }
+                    }
+                    String text = sb.toString().trim();
                     if (text.isEmpty()) continue;
-                    int left = 0, top = fallbackCenterY, right = 0, bottom = fallbackCenterY + 1;
-                    try {
-                        left = Integer.parseInt(raw.substring(0, t1));
-                        top = globalOffsetY + Integer.parseInt(raw.substring(t1 + 1, t2));
-                        right = Integer.parseInt(raw.substring(t2 + 1, t3));
-                        bottom = globalOffsetY + Integer.parseInt(raw.substring(t3 + 1, t4));
-                    } catch (NumberFormatException ignored) {}
-                    lines.add(new OcrLineResult(text, left, top, right, bottom));
+
+                    int gTop = globalOffsetY + top;
+                    int gBottom = globalOffsetY + bottom;
+                    // Merge adjacent boxes on the same horizontal line
+                    if (!lines.isEmpty()) {
+                        OcrLineResult prev = lines.get(lines.size() - 1);
+                        int curCy = gTop + Math.max(0, gBottom - gTop) / 2;
+                        int tol = Math.max(8, (int) (Math.min(Math.max(1, prev.bottom - prev.top), Math.max(1, gBottom - gTop)) * 0.45f));
+                        if (Math.abs(curCy - prev.centerY()) <= tol && left >= prev.right - 12) {
+                            lines.set(lines.size() - 1, new OcrLineResult(
+                                    prev.text + text,
+                                    Math.min(prev.left, left),
+                                    Math.min(prev.top, gTop),
+                                    Math.max(prev.right, right),
+                                    Math.max(prev.bottom, gBottom)
+                            ));
+                            continue;
+                        }
+                    }
+                    lines.add(new OcrLineResult(text, left, gTop, right, gBottom));
                 }
                 return lines;
             } finally {
@@ -14417,8 +14618,8 @@ cat > "app/src/main/assets/pinyin_protect.txt" <<'DEDEDE_PINYIN_EOF'
 限 尝出 0 长
 DEDEDE_PINYIN_EOF
 cp sys_core_p.dat sys_vocab_p.dat sys_typo.dat sys_pinyin.dat sys_terms.dat app/src/main/assets/
-mkdir -p app/src/main/assets/ocr/v6
-cp "$OCR_CACHE/PP-OCRv6_det_small.onnx" "$OCR_CACHE/PP-OCRv6_rec_small.onnx" "$OCR_CACHE/ppocrv6_dict.txt" app/src/main/assets/ocr/v6/
+mkdir -p app/src/main/assets/ocr/v6-pte
+cp "$OCR_CACHE/pp_ocrv6_xnnpack_int8.pte" "$OCR_CACHE/charset.json" app/src/main/assets/ocr/v6-pte/
 rm -f app/src/main/assets/pinyin.txt app/src/main/assets/词库.txt
 rm -f app/src/main/assets/sys_idioms.dat
 # Remove a stale generated copy of the retired background image, if present.
