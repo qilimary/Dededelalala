@@ -389,11 +389,13 @@ Java_com_app_dedede_OcrNative_extractBoxesFromProbMap(
             const double bh = static_cast<double>(maxY - minY + 1);
             if (bw < 3.0 || bh < 3.0) continue;
 
-            // DBNet unclip expansion
+            // DBNet unclip expansion + asymmetric horizontal margin for leading/trailing quotes & punctuation
             const double dist = (bw * bh * static_cast<double>(unclipRatio)) / (2.0 * (bw + bh));
-            const int left = clampInt(static_cast<int>(std::floor((minX - dist) * scaleX)), 0, origW - 1);
+            const double distLeft = dist + bh * 0.45;
+            const double distRight = dist + bh * 0.75;
+            const int left = clampInt(static_cast<int>(std::floor((minX - distLeft) * scaleX)), 0, origW - 1);
             const int top = clampInt(static_cast<int>(std::floor((minY - dist) * scaleY)), 0, origH - 1);
-            const int right = clampInt(static_cast<int>(std::ceil((maxX + 1 + dist) * scaleX)), left + 1, origW);
+            const int right = clampInt(static_cast<int>(std::ceil((maxX + 1 + distRight) * scaleX)), left + 1, origW);
             const int bottom = clampInt(static_cast<int>(std::ceil((maxY + 1 + dist) * scaleY)), top + 1, origH);
 
             if (right - left >= 4 && bottom - top >= 4) {
@@ -464,8 +466,11 @@ Java_com_app_dedede_OcrNative_prepareRecInput(
     const int cropH = y1c - y0c;
 
     constexpr int kRecH = 48;
-    int recW = static_cast<int>(std::ceil(static_cast<double>(cropW) * kRecH / static_cast<double>(cropH)));
-    recW = clampInt(((recW + 3) / 4) * 4, 16, 2048);
+    constexpr int kPadL = 4;
+    constexpr int kPadR = 8;
+    int contentW = static_cast<int>(std::ceil(static_cast<double>(cropW) * kRecH / static_cast<double>(cropH)));
+    contentW = clampInt(contentW, 8, 2036);
+    int recW = clampInt(((contentW + kPadL + kPadR + 3) / 4) * 4, 16, 2048);
 
     void* pixels = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return nullptr;
@@ -479,7 +484,7 @@ Java_com_app_dedede_OcrNative_prepareRecInput(
     float* ch1 = tensor.data() + planeSize;
     float* ch2 = tensor.data() + planeSize * 2U;
 
-    const float scaleX = static_cast<float>(cropW) / static_cast<float>(recW);
+    const float scaleX = static_cast<float>(cropW) / static_cast<float>(contentW);
     const float scaleY = static_cast<float>(cropH) / static_cast<float>(kRecH);
     constexpr float kScale = 1.0f / 127.5f;
 
@@ -495,7 +500,8 @@ Java_com_app_dedede_OcrNative_prepareRecInput(
         const size_t dstRow = static_cast<size_t>(y) * static_cast<size_t>(recW);
 
         for (int x = 0; x < recW; ++x) {
-            const float sx = (x + 0.5f) * scaleX - 0.5f;
+            const float cx = static_cast<float>(clampInt(x - kPadL, 0, contentW - 1));
+            const float sx = (cx + 0.5f) * scaleX - 0.5f;
             const int ix0 = x0c + clampInt(static_cast<int>(std::floor(sx)), 0, cropW - 1);
             const int ix1 = std::min(ix0 + 1, x1c - 1);
             const float fx = std::max(0.0f, sx - static_cast<float>(ix0 - x0c));
@@ -3229,7 +3235,28 @@ public final class CorrectionCore {
                     if(s.charAt(a)!='“'||s.charAt(b)!='”'){if(edits==null)edits=new char[s.length()];if(s.charAt(a)!='“')edits[a]='“';if(s.charAt(b)!='”')edits[b]='”';}}
                 return edits;
             }
-            if(marks.size()!=1)return edits;
+            if(marks.size()!=1) {
+                // Multi-quote dialogue paragraph (e.g. 3 or 5 marks): when every preceding pair is a clean “...”
+                // and only the final opening “ is unclosed at a complete sentence boundary, repair the missing ” safely.
+                for(int k=0;k+1<marks.size();k+=2){
+                    int leftMark=marks.get(k),rightMark=marks.get(k+1);
+                    if(s.charAt(leftMark)!='“'||s.charAt(rightMark)!='”'||!quoteBoundary(s,leftMark,rightMark,start,end))return edits;
+                }
+                int qLast=marks.get(marks.size()-1),segA=marks.get(marks.size()-2)+1,segB=end;
+                while(segA<qLast&&Character.isWhitespace(s.charAt(segA)))segA++;
+                while(segB>qLast+1&&Character.isWhitespace(s.charAt(segB-1)))segB--;
+                if(s.charAt(qLast)=='“'&&segB>qLast+1){
+                    int prevCharIdx=neighbor(s,qLast-1,segA,qLast,-1);
+                    boolean validLead=qLast==segA||speechIntro(s,segA,qLast)||dialogueIntro(s,segA,qLast)
+                        ||(prevCharIdx>=0&&"，：。！？；—,:".indexOf(s.charAt(prevCharIdx))>=0);
+                    if(validLead&&dialogueBody(s,qLast+1,segB,start,tech,literal,false)&&safeFollowing(s,end)
+                            &&!locked(segB-1,start,tech,custom,exact,literal)){
+                        char lastChar=s.charAt(segB-1); if(lastChar=='!')lastChar='！'; if(lastChar=='?')lastChar='？';
+                        repairs.put(segB-1,String.valueOf(lastChar)+"”");
+                    }
+                }
+                return edits;
+            }
             int q=marks.get(0),a=start,b=end;
             while(a<b&&Character.isWhitespace(s.charAt(a)))a++;
             while(b>a&&Character.isWhitespace(s.charAt(b-1)))b--;
@@ -7271,9 +7298,9 @@ public class MainActivity extends AppCompatActivity {
     private static final int OCR_CHUNK_OVERLAP = 220;
     private static final int OCR_SPLIT_SEARCH_RADIUS = 320;
     private static final int OCR_DET_MAX_SIDE = 1280;
-    private static final float OCR_DET_THRESH = 0.30f;
-    private static final float OCR_DET_BOX_THRESH = 0.55f;
-    private static final float OCR_DET_UNCLIP_RATIO = 1.55f;
+    private static final float OCR_DET_THRESH = 0.25f;
+    private static final float OCR_DET_BOX_THRESH = 0.50f;
+    private static final float OCR_DET_UNCLIP_RATIO = 1.68f;
     private static final long MAX_PDF_RENDER_PIXELS = 12_000_000L;
 
     private static final class OcrLineResult {
@@ -7730,6 +7757,81 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < merged.size(); i++) {
             if (i > 0) out.append('\n');
             out.append(merged.get(i));
+        }
+        return repairOcrQuotesAndSpacing(out.toString());
+    }
+
+    private static boolean isCjkPunct(char c) {
+        return "，。！？；：、（）《》“”‘’「」『』【】…—".indexOf(c) >= 0;
+    }
+
+    private static boolean startsWithUnmatchedClose(String para, char openQ, char closeQ) {
+        if (para == null || para.isEmpty()) return false;
+        for (int i = 0; i < para.length(); i++) {
+            char c = para.charAt(i);
+            if (c == openQ) return false;
+            if (c == closeQ) return true;
+        }
+        return false;
+    }
+
+    private static String closeMissingQuotePair(String para, String nextPara, char openQ, char closeQ) {
+        int openCount = 0, closeCount = 0;
+        char lastQuote = 0;
+        for (int i = 0; i < para.length(); i++) {
+            char c = para.charAt(i);
+            if (c == openQ) { openCount++; lastQuote = openQ; }
+            else if (c == closeQ) { closeCount++; lastQuote = closeQ; }
+        }
+        if (openCount != closeCount + 1 || lastQuote != openQ) return para;
+        int end = para.length();
+        while (end > 0 && Character.isWhitespace(para.charAt(end - 1))) end--;
+        if (end == 0) return para;
+        char tail = para.charAt(end - 1);
+        if ("。！？…—".indexOf(tail) < 0) return para;
+        if (startsWithUnmatchedClose(nextPara, openQ, closeQ)) return para;
+        return para.substring(0, end) + closeQ + para.substring(end);
+    }
+
+    // OCR 安全后处理：清理中文间多余半角空格，并按中文标点规则安全补全段末缺失的配对右引号（跨段同人引语不误补）。
+    public static String repairOcrQuotesAndSpacing(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String[] paras = text.split("\n", -1);
+        StringBuilder cleanedLine = new StringBuilder();
+        for (int i = 0; i < paras.length; i++) {
+            String p = paras[i];
+            if (p.indexOf(' ') >= 0) {
+                cleanedLine.setLength(0);
+                for (int k = 0; k < p.length(); k++) {
+                    char c = p.charAt(k);
+                    if (c == ' ' && k > 0 && k + 1 < p.length()) {
+                        char prev = p.charAt(k - 1);
+                        char next = p.charAt(k + 1);
+                        if ((isChinese(prev) && (isChinese(next) || isCjkPunct(next)))
+                                || (isCjkPunct(prev) && (isChinese(next) || isCjkPunct(next)))) {
+                            continue;
+                        }
+                    }
+                    cleanedLine.append(c);
+                }
+                paras[i] = cleanedLine.toString();
+            }
+        }
+        for (int i = 0; i < paras.length; i++) {
+            if (paras[i].trim().isEmpty()) continue;
+            String nextNonEmpty = "";
+            for (int j = i + 1; j < paras.length; j++) {
+                if (!paras[j].trim().isEmpty()) { nextNonEmpty = paras[j]; break; }
+            }
+            String updated = closeMissingQuotePair(paras[i], nextNonEmpty, '“', '”');
+            updated = closeMissingQuotePair(updated, nextNonEmpty, '「', '」');
+            updated = closeMissingQuotePair(updated, nextNonEmpty, '『', '』');
+            paras[i] = updated;
+        }
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        for (int i = 0; i < paras.length; i++) {
+            if (i > 0) out.append('\n');
+            out.append(paras[i]);
         }
         return out.toString();
     }
