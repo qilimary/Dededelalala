@@ -542,7 +542,11 @@ Java_com_app_dedede_OcrNative_prepareRecInput(
 
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_app_dedede_OcrNative_decodeCtcArgmax(
-    JNIEnv* env, jclass, jfloatArray jProbs, jint timeSteps, jint numClasses) {
+    JNIEnv* env, jclass, jfloatArray jProbs, jint timeSteps, jint numClasses, jfloatArray jOutScore) {
+    if (jOutScore && env->GetArrayLength(jOutScore) >= 1) {
+        jfloat zero = 0.0f;
+        env->SetFloatArrayRegion(jOutScore, 0, 1, &zero);
+    }
     if (!jProbs || timeSteps <= 0 || numClasses <= 1) return env->NewIntArray(0);
     const jsize len = env->GetArrayLength(jProbs);
     if (static_cast<size_t>(len) < static_cast<size_t>(timeSteps) * static_cast<size_t>(numClasses)) {
@@ -555,6 +559,7 @@ Java_com_app_dedede_OcrNative_decodeCtcArgmax(
     std::vector<jint> tokens;
     tokens.reserve(static_cast<size_t>(timeSteps));
     int prevIdx = 0;
+    double scoreSum = 0.0;
 
     for (int t = 0; t < timeSteps; ++t) {
         const float* row = probs + static_cast<size_t>(t) * static_cast<size_t>(numClasses);
@@ -568,11 +573,17 @@ Java_com_app_dedede_OcrNative_decodeCtcArgmax(
         }
         if (bestIdx != 0 && bestIdx != prevIdx) {
             tokens.push_back(bestIdx);
+            scoreSum += static_cast<double>(bestVal);
         }
         prevIdx = bestIdx;
     }
 
     env->ReleaseFloatArrayElements(jProbs, probs, JNI_ABORT);
+
+    if (jOutScore && env->GetArrayLength(jOutScore) >= 1 && !tokens.empty()) {
+        jfloat avg = static_cast<jfloat>(scoreSum / static_cast<double>(tokens.size()));
+        env->SetFloatArrayRegion(jOutScore, 0, 1, &avg);
+    }
 
     jintArray out = env->NewIntArray(static_cast<jsize>(tokens.size()));
     if (!out) return nullptr;
@@ -603,7 +614,7 @@ final class OcrNative {
             float thresh, float boxThresh, float unclipRatio
     );
     static native float[] prepareRecInput(Bitmap bitmap, int left, int top, int right, int bottom, int[] outDims);
-    static native int[] decodeCtcArgmax(float[] probs, int timeSteps, int numClasses);
+    static native int[] decodeCtcArgmax(float[] probs, int timeSteps, int numClasses, float[] outScore);
 }
 DEDEDE_SOURCE_EOF
 
@@ -7282,8 +7293,11 @@ public class MainActivity extends AppCompatActivity {
 
     private static volatile Module ocrModule = null;
     private static volatile String[] ocrCharset = null;
+    private static volatile long lastOcrUseMs = 0L;
+    private static final long OCR_IDLE_RELEASE_MS = 180_000L;
     private static final String OCR_MODEL_STAMP = "ppocrv6-xnnpack-int8-v1";
     private static final Object OCR_LOCK = new Object();
+    private static final Runnable OCR_RELEASE_TASK = () -> AppExecutors.IO.execute(DocumentExtractor::releaseOcrModuleIfIdle);
     private static final Pattern PUNCT_PATTERN_1 = Pattern.compile("(?<=[\\u4e00-\\u9fa5])\\.{2,6}(?=[\\u4e00-\\u9fa5]?)");
     private static final Pattern PUNCT_PATTERN_2 = Pattern.compile("(?<=[\\u4e00-\\u9fa5]?)\\.{2,6}(?=[\\u4e00-\\u9fa5])");
     private static final Pattern WORD_TEXT_PATTERN = Pattern.compile("<w:t[^>]*>(.*?)</w:t>", Pattern.DOTALL);
@@ -7412,8 +7426,39 @@ public class MainActivity extends AppCompatActivity {
             Module loaded = Module.load(pteFile.getAbsolutePath(), Module.LOAD_MODE_MMAP, threads);
             ocrCharset = loadedCharset;
             ocrModule = loaded;
+            lastOcrUseMs = android.os.SystemClock.elapsedRealtime();
             return loaded;
         }
+    }
+
+    private static void scheduleOcrIdleRelease() {
+        lastOcrUseMs = android.os.SystemClock.elapsedRealtime();
+        AppExecutors.MAIN.removeCallbacks(OCR_RELEASE_TASK);
+        AppExecutors.MAIN.postDelayed(OCR_RELEASE_TASK, OCR_IDLE_RELEASE_MS);
+    }
+
+    private static void releaseOcrModuleIfIdle() {
+        synchronized (OCR_LOCK) {
+            if (ocrModule != null && android.os.SystemClock.elapsedRealtime() - lastOcrUseMs >= OCR_IDLE_RELEASE_MS) {
+                try { ocrModule.close(); } catch (Throwable ignored) {}
+                ocrModule = null;
+            }
+        }
+    }
+
+    private static final class OcrChunkResult {
+        final List<OcrLineResult> lines;
+        final float avgScore;
+        OcrChunkResult(List<OcrLineResult> lines, float avgScore) {
+            this.lines = lines;
+            this.avgScore = avgScore;
+        }
+    }
+
+    private static Bitmap rotateBitmap180(Bitmap src) {
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.postRotate(180f);
+        return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
     }
 
     public static String getLastExtractError() { return lastExtractError.get(); }
@@ -7428,7 +7473,7 @@ public class MainActivity extends AppCompatActivity {
         return name + "：" + (message.length() > 120 ? message.substring(0, 120) + "…" : message);
     }
 
-    private static List<OcrLineResult> recognizeBitmapLines(Bitmap bitmap, Context context, int globalOffsetY, int fallbackCenterY, java.util.function.BooleanSupplier cancelled) throws Exception {
+    private static OcrChunkResult recognizeBitmapLinesWithScore(Bitmap bitmap, Context context, int globalOffsetY, int fallbackCenterY, java.util.function.BooleanSupplier cancelled) throws Exception {
         synchronized (OCR_LOCK) {
             if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
             Module module = ensureOcrModule(context);
@@ -7468,9 +7513,12 @@ public class MainActivity extends AppCompatActivity {
                         OCR_DET_THRESH, OCR_DET_BOX_THRESH, OCR_DET_UNCLIP_RATIO
                 );
                 List<OcrLineResult> lines = new ArrayList<>();
-                if (boxes == null || boxes.length < 4) return lines;
+                if (boxes == null || boxes.length < 4) return new OcrChunkResult(lines, 0f);
 
                 int[] recDims = new int[2];
+                float[] lineScore = new float[1];
+                double totalScore = 0.0;
+                int totalChars = 0;
                 StringBuilder sb = new StringBuilder(64);
                 int boxCount = boxes.length / 4;
                 for (int i = 0; i < boxCount; i++) {
@@ -7493,8 +7541,10 @@ public class MainActivity extends AppCompatActivity {
                     if (recShape == null || recShape.length < 2) continue;
                     int timeSteps = (int) recShape[recShape.length - 2];
                     int numClasses = (int) recShape[recShape.length - 1];
-                    int[] tokens = OcrNative.decodeCtcArgmax(recTensor.getDataAsFloatArray(), timeSteps, numClasses);
+                    int[] tokens = OcrNative.decodeCtcArgmax(recTensor.getDataAsFloatArray(), timeSteps, numClasses, lineScore);
                     if (tokens == null || tokens.length == 0) continue;
+                    totalScore += lineScore[0] * tokens.length;
+                    totalChars += tokens.length;
 
                     sb.setLength(0);
                     for (int tok : tokens) {
@@ -7526,8 +7576,10 @@ public class MainActivity extends AppCompatActivity {
                     }
                     lines.add(new OcrLineResult(text, left, gTop, right, gBottom));
                 }
-                return lines;
+                float avgScore = totalChars > 0 ? (float) (totalScore / totalChars) : 0f;
+                return new OcrChunkResult(lines, avgScore);
             } finally {
+                scheduleOcrIdleRelease();
                 if (copied && working != null && !working.isRecycled()) {
                     working.recycle();
                 }
@@ -7857,62 +7909,119 @@ public class MainActivity extends AppCompatActivity {
 
         if (fullBitmap.getHeight() <= OCR_SINGLE_PASS_MAX_HEIGHT && pixels <= OCR_SINGLE_PASS_MAX_PIXELS) {
             if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(1, 1));
-            List<OcrLineResult> singleLines = recognizeBitmapLines(
+            OcrChunkResult firstPass = recognizeBitmapLinesWithScore(
                     fullBitmap,
                     context,
                     0,
                     fullBitmap.getHeight() / 2,
                     cancelled
             );
-            return joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(singleLines))));
+            List<OcrLineResult> bestLines = firstPass.lines;
+            // 仅在未检出文字或置信度异常偏低时怀疑 180° 倒置，自动翻转重试一次；正常正向图零额外开销。
+            if (firstPass.lines.isEmpty() || firstPass.avgScore < 0.65f) {
+                Bitmap flipped = rotateBitmap180(fullBitmap);
+                try {
+                    OcrChunkResult retry = recognizeBitmapLinesWithScore(
+                            flipped,
+                            context,
+                            0,
+                            flipped.getHeight() / 2,
+                            cancelled
+                    );
+                    if (!retry.lines.isEmpty() && (firstPass.lines.isEmpty() || retry.avgScore > firstPass.avgScore + 0.08f)) {
+                        bestLines = retry.lines;
+                    }
+                } finally {
+                    flipped.recycle();
+                }
+            }
+            return joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(bestLines))));
         }
 
-        List<Integer> boundaries = buildOcrCoreBoundaries(fullBitmap);
-        int total = boundaries.size() - 1;
-        List<OcrLineResult> acceptedLines = new ArrayList<>();
+        Bitmap activeFull = fullBitmap;
+        boolean ownsActiveFull = false;
+        try {
+            boolean allowWholeFlip = true;
+            while (true) {
+                List<Integer> boundaries = buildOcrCoreBoundaries(activeFull);
+                int total = boundaries.size() - 1;
+                List<OcrLineResult> acceptedLines = new ArrayList<>();
+                boolean restartFlipped = false;
 
-        for (int i = 0; i < total; i++) {
-            if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
-            int progress = i + 1;
-            if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(progress, total));
+                for (int i = 0; i < total; i++) {
+                    if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
+                    int progress = i + 1;
+                    if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(progress, total));
 
-            int coreStart = boundaries.get(i);
-            int coreEnd = boundaries.get(i + 1);
-            int cropStart = Math.max(0, coreStart - OCR_CHUNK_OVERLAP);
-            int cropEnd = Math.min(fullBitmap.getHeight(), coreEnd + OCR_CHUNK_OVERLAP);
-            int cropHeight = cropEnd - cropStart;
-            if (cropHeight <= 0) continue;
+                    int coreStart = boundaries.get(i);
+                    int coreEnd = boundaries.get(i + 1);
+                    int cropStart = Math.max(0, coreStart - OCR_CHUNK_OVERLAP);
+                    int cropEnd = Math.min(activeFull.getHeight(), coreEnd + OCR_CHUNK_OVERLAP);
+                    int cropHeight = cropEnd - cropStart;
+                    if (cropHeight <= 0) continue;
 
-            Bitmap chunk = Bitmap.createBitmap(fullBitmap, 0, cropStart, fullBitmap.getWidth(), cropHeight);
-            try {
-                List<OcrLineResult> chunkLines = recognizeBitmapLines(
-                        chunk,
-                        context,
-                        cropStart,
-                        coreStart + Math.max(0, coreEnd - coreStart) / 2,
-                        cancelled
-                );
-                if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
-                boolean firstChunk = i == 0;
-                boolean lastChunk = i == total - 1;
-                for (OcrLineResult line : chunkLines) {
-                    int centerY = line.centerY();
-                    boolean belongs = (firstChunk || centerY >= coreStart) && (lastChunk || centerY < coreEnd);
-                    if (belongs) acceptedLines.add(line);
-                }
-                if (callback != null && progress < total) {
-                    String partial = joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
-                    if (!partial.isEmpty()) {
-                        int completedChunks = progress;
-                        AppExecutors.MAIN.post(() -> callback.onPartialText(partial, completedChunks, total));
+                    Bitmap chunk = Bitmap.createBitmap(activeFull, 0, cropStart, activeFull.getWidth(), cropHeight);
+                    try {
+                        OcrChunkResult chunkRes = recognizeBitmapLinesWithScore(
+                                chunk,
+                                context,
+                                cropStart,
+                                coreStart + Math.max(0, coreEnd - coreStart) / 2,
+                                cancelled
+                        );
+                        if (allowWholeFlip && i == 0 && (chunkRes.lines.isEmpty() || chunkRes.avgScore < 0.65f)) {
+                            Bitmap flippedChunk = rotateBitmap180(chunk);
+                            try {
+                                OcrChunkResult retry = recognizeBitmapLinesWithScore(
+                                        flippedChunk,
+                                        context,
+                                        cropStart,
+                                        coreStart + Math.max(0, coreEnd - coreStart) / 2,
+                                        cancelled
+                                );
+                                if (!retry.lines.isEmpty() && (chunkRes.lines.isEmpty() || retry.avgScore > chunkRes.avgScore + 0.08f)) {
+                                    allowWholeFlip = false;
+                                    restartFlipped = true;
+                                    break;
+                                }
+                            } finally {
+                                flippedChunk.recycle();
+                            }
+                        }
+                        if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
+                        boolean firstChunk = i == 0;
+                        boolean lastChunk = i == total - 1;
+                        for (OcrLineResult line : chunkRes.lines) {
+                            int centerY = line.centerY();
+                            boolean belongs = (firstChunk || centerY >= coreStart) && (lastChunk || centerY < coreEnd);
+                            if (belongs) acceptedLines.add(line);
+                        }
+                        if (callback != null && progress < total) {
+                            String partial = joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
+                            if (!partial.isEmpty()) {
+                                int completedChunks = progress;
+                                AppExecutors.MAIN.post(() -> callback.onPartialText(partial, completedChunks, total));
+                            }
+                        }
+                    } finally {
+                        chunk.recycle();
                     }
                 }
-            } finally {
-                chunk.recycle();
+
+                if (restartFlipped) {
+                    Bitmap flippedFull = rotateBitmap180(activeFull);
+                    if (ownsActiveFull && !activeFull.isRecycled()) activeFull.recycle();
+                    activeFull = flippedFull;
+                    ownsActiveFull = true;
+                    continue;
+                }
+                return joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
+            }
+        } finally {
+            if (ownsActiveFull && activeFull != null && !activeFull.isRecycled()) {
+                activeFull.recycle();
             }
         }
-
-        return joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
     }
 
     @android.annotation.TargetApi(35)
