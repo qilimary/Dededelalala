@@ -78,8 +78,6 @@ jobs:
       run: |
         $ErrorActionPreference='Stop'
         $repoRoot=$env:GITHUB_WORKSPACE
-        $issPath="$repoRoot/windows/installer/Dedede.iss"
-        (Get-Content $issPath -Raw) -replace 'Compression=lzma2\b','Compression=lzma2/fast' -replace 'SolidCompression=yes','SolidCompression=no' | Set-Content $issPath -Encoding utf8
         & "$repoRoot/windows/build.ps1" -Installer
         Set-Location $repoRoot
         if(-not(Test-Path "$repoRoot/windows/dist/Dedede-Windows-Setup.exe")){throw 'Installer missing.'}
@@ -148,7 +146,7 @@ jobs:
         cp windows/dist/Dedede-Windows-Setup.exe delivery-zip/
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: Installer-ZIP-${{ matrix.label }}
+        name: Dedede-${{ matrix.label }}
         path: delivery-zip/*
         if-no-files-found: error
         retention-days: 30
@@ -176,7 +174,7 @@ jobs:
     steps:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
-        pattern: Installer-*
+        pattern: Dedede-*
         path: installers
         merge-multiple: true
     - name: Publish direct downloads
