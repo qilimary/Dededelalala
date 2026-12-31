@@ -5085,7 +5085,7 @@ public class MainActivity extends AppCompatActivity {
     public static volatile String pendingFloatSourceText;
 
     public interface TextCleanCallback { void onCleaned(String text); }
-    public interface TextExtractCallback { void onStart(); void onProgress(int progress, int max); void onExtracted(String text); }
+    public interface TextExtractCallback { void onStart(); void onProgress(int progress, int max); void onExtracted(String text); default void onPartialText(String partialText, int completed, int total) {} }
 
     public static String errorDetails(Throwable error) {
         StringBuilder out=new StringBuilder();for(int i=0;error!=null&&i<6;i++,error=error.getCause()){if(i>0)out.append("\n原因：");out.append(error.getClass().getSimpleName()).append(": ").append(error.getMessage());}return out.toString();
@@ -5992,7 +5992,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("(?<=[一二两三四五六七八九十几这那0-9])(幅|副)([ \\u3000]*(?:[^，,。；;！？!?：:\\n]{1,15}的[ \\u3000]*)?)(眼睛)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"副", "眼镜", ""}});
             addRule("(几个)([ \\u3000]*(?:(?:年轻的|新来的|退休的|优秀的|年长的)[ \\u3000]*)?)(校长|老师|领导|教授|医生|警察|党员|干部)(?=$|[，,。；;！？!?：:、\\n都在来去说问讲])", new String[][]{{"几位", null, ""}});
             // 概数连用不加顿号（仅匹配常见相邻概数对，排除“第/初”及易作序数的名/层/项/条/篇）。
-            addRule("(?<![第初])(一(?=、二)|[二两](?=、三)|三(?=、[四五])|四(?=、五)|五(?=、六)|六(?=、七)|七(?=、八)|八(?=、九)|九(?=、十))()(、)(?=[一二三四五六七八九十][十百千万亿]?[多余来几]?[个只次天年岁人位部台辆家元米斤倍成](?!级))", new String[][]{{null, "", "概数连用不用顿号"}});
+            addRule("(?<![第初、])(一(?=、二)|[二两](?=、三)|三(?=、[四五])|四(?=、五)|五(?=、六)|六(?=、七)|七(?=、八)|八(?=、九)|九(?=、十))()(、)(?=[一二三四五六七八九十][十百千万亿]?[多余来几]?[个只次天年岁人位部台辆家元米斤倍成](?!级))", new String[][]{{null, "", "概数连用不用顿号"}});
             // 行首括号序号后不加冗余点号（限定行首且后接汉字，避免误伤句中“方案（1），……”及“（一）、（二）”）。
             addRule("(?<![^\\n])([ 　]*[（(][一二三四五六七八九十百0-9]+[）)])()([、，．.])(?=[ 　]*[\\u4E00-\\u9FFF])", new String[][]{{null, "", "括号序号后不加点号"}});
             // “渡过/度过”宾语搭配：时间用“度过”，难关/危机用“渡过”。
@@ -6844,12 +6844,12 @@ public class MainActivity extends AppCompatActivity {
     private static final ThreadLocal<String> lastExtractError = new ThreadLocal<String>() { @Override protected String initialValue() { return ""; } };
     private static final long OCR_TIMEOUT_SECONDS = 120L;
     private static final long MAX_OCR_PIXELS = 20_000_000L;
-    private static final int OCR_SINGLE_PASS_MAX_HEIGHT = 4200;
-    private static final long OCR_SINGLE_PASS_MAX_PIXELS = 12_000_000L;
-    private static final int OCR_TARGET_CORE_HEIGHT = 2800;
-    private static final int OCR_MIN_CORE_HEIGHT = 1200;
-    private static final int OCR_CHUNK_OVERLAP = 320;
-    private static final int OCR_SPLIT_SEARCH_RADIUS = 420;
+    private static final int OCR_SINGLE_PASS_MAX_HEIGHT = 3200;
+    private static final long OCR_SINGLE_PASS_MAX_PIXELS = 8_000_000L;
+    private static final int OCR_TARGET_CORE_HEIGHT = 2200;
+    private static final int OCR_MIN_CORE_HEIGHT = 1000;
+    private static final int OCR_CHUNK_OVERLAP = 260;
+    private static final int OCR_SPLIT_SEARCH_RADIUS = 360;
     private static final long MAX_PDF_RENDER_PIXELS = 12_000_000L;
 
     private static final class OcrLineResult {
@@ -6893,11 +6893,37 @@ public class MainActivity extends AppCompatActivity {
         return name + "：" + (message.length() > 120 ? message.substring(0, 120) + "…" : message);
     }
 
-    private static String recognizeInputImage(InputImage image) throws Exception {
-        synchronized (OCR_LOCK) {
+    private static Text awaitOcrTask(com.google.android.gms.tasks.Task<Text> task, java.util.function.BooleanSupplier cancelled) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + OCR_TIMEOUT_SECONDS * 1000L;
+        while (true) {
+            if (cancelled != null && cancelled.getAsBoolean()) {
+                throw new java.util.concurrent.CancellationException("OCR已取消");
+            }
+            long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+            if (remaining <= 0L) {
+                throw new java.util.concurrent.TimeoutException("OCR识别超时");
+            }
             try {
-                Text result = Tasks.await(getTextRecognizer().process(image), OCR_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+                return Tasks.await(task, Math.min(200L, remaining), java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException sliceTimeout) {
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    throw new java.util.concurrent.CancellationException("OCR已取消");
+                }
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    throw sliceTimeout;
+                }
+            }
+        }
+    }
+
+    private static String recognizeInputImage(InputImage image, java.util.function.BooleanSupplier cancelled) throws Exception {
+        synchronized (OCR_LOCK) {
+            if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
+            try {
+                Text result = awaitOcrTask(getTextRecognizer().process(image), cancelled);
                 return result == null ? "" : result.getText();
+            } catch (java.util.concurrent.CancellationException cancelledEx) {
+                throw cancelledEx;
             } catch (java.util.concurrent.ExecutionException exception) {
                 Throwable cause = exception.getCause() == null ? exception : exception.getCause();
                 throw new Exception("ML Kit识别失败：" + describeExtractError(cause), cause);
@@ -6907,10 +6933,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private static List<OcrLineResult> recognizeInputImageLines(InputImage image, int globalOffsetY, int fallbackCenterY) throws Exception {
+    private static List<OcrLineResult> recognizeInputImageLines(InputImage image, int globalOffsetY, int fallbackCenterY, java.util.function.BooleanSupplier cancelled) throws Exception {
         synchronized (OCR_LOCK) {
+            if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
             try {
-                Text result = Tasks.await(getTextRecognizer().process(image), OCR_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+                Text result = awaitOcrTask(getTextRecognizer().process(image), cancelled);
                 List<OcrLineResult> lines = new ArrayList<>();
                 if (result == null) return lines;
 
@@ -6935,6 +6962,8 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 return lines;
+            } catch (java.util.concurrent.CancellationException cancelledEx) {
+                throw cancelledEx;
             } catch (java.util.concurrent.ExecutionException exception) {
                 Throwable cause = exception.getCause() == null ? exception : exception.getCause();
                 throw new Exception("ML Kit识别失败：" + describeExtractError(cause), cause);
@@ -6981,31 +7010,45 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static String extractTextFromUriSync(Context context, android.net.Uri uri, TextExtractCallback callback) {
+        return extractTextFromUriSync(context, uri, callback, null);
+    }
+
+    public static String extractTextFromUriSync(Context context, android.net.Uri uri, TextExtractCallback callback, java.util.function.BooleanSupplier cancelled) {
         Bitmap bitmap = null;
         lastExtractError.set("");
         try {
+            if (cancelled != null && cancelled.getAsBoolean()) return "";
             if (uri == null) throw new IOException("文件地址为空");
             String mime = context.getContentResolver().getType(uri), name = getFileName(context, uri); if (name != null) name = name.toLowerCase(Locale.ROOT);
             if ((name != null && (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".bmp") || name.endsWith(".webp") || name.endsWith(".heic") || name.endsWith(".heif"))) || (mime != null && mime.startsWith("image/"))) {
                 synchronized (OCR_LOCK) {
+                if (cancelled != null && cancelled.getAsBoolean()) return "";
                 bitmap = decodeBitmapFromUri(context, uri);
-                String result = performOcrOnBitmap(bitmap, context, callback);
+                if (cancelled != null && cancelled.getAsBoolean()) return "";
+                String result = performOcrOnBitmap(bitmap, context, callback, cancelled);
+                if (cancelled != null && cancelled.getAsBoolean()) return "";
                 if (isBlankText(result)) lastExtractError.set("图片读取成功，但没有识别到文字");
                 return result == null ? "" : result;
                 }
             }
             if ((name != null && name.endsWith(".pdf")) || "application/pdf".equals(mime)) {
                 synchronized (OCR_LOCK) {
-                String result = performOcrOnPdf(uri, context, callback);
+                if (cancelled != null && cancelled.getAsBoolean()) return "";
+                String result = performOcrOnPdf(uri, context, callback, cancelled);
+                if (cancelled != null && cancelled.getAsBoolean()) return "";
                 if (isBlankText(result)) lastExtractError.set("PDF读取成功，但没有识别到文字");
                 return result == null ? "" : result;
                 }
             }
+            if (cancelled != null && cancelled.getAsBoolean()) return "";
             String result = extractTextFromUri(context, uri);
             if (isBlankText(result)) lastExtractError.set("文件内容为空或格式不受支持");
             return result == null ? "" : result;
+        } catch (java.util.concurrent.CancellationException cancelledEx) {
+            return "";
         } catch (Throwable throwable) {
             if (throwable instanceof ThreadDeath) throw (ThreadDeath) throwable;
+            if (cancelled != null && cancelled.getAsBoolean()) return "";
             lastExtractError.set(describeExtractError(throwable));
             android.util.Log.e("DededeOCR", "文件识别失败: " + uri, throwable);
             return "";
@@ -7130,12 +7173,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public static String performOcrOnBitmap(Bitmap fullBitmap, Context context, TextExtractCallback callback) throws Exception {
+        return performOcrOnBitmap(fullBitmap, context, callback, null);
+    }
+
+    public static String performOcrOnBitmap(Bitmap fullBitmap, Context context, TextExtractCallback callback, java.util.function.BooleanSupplier cancelled) throws Exception {
         if (fullBitmap == null || fullBitmap.isRecycled()) throw new IOException("图片位图不可用");
+        if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
         long pixels = (long) fullBitmap.getWidth() * fullBitmap.getHeight();
 
         if (fullBitmap.getHeight() <= OCR_SINGLE_PASS_MAX_HEIGHT && pixels <= OCR_SINGLE_PASS_MAX_PIXELS) {
             if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(1, 1));
-            String value = recognizeInputImage(InputImage.fromBitmap(fullBitmap, 0));
+            String value = recognizeInputImage(InputImage.fromBitmap(fullBitmap, 0), cancelled);
             return joinOcrHardBreaks(cleanOcrText(fixPunctuation(value)));
         }
 
@@ -7144,6 +7192,7 @@ public class MainActivity extends AppCompatActivity {
         List<OcrLineResult> acceptedLines = new ArrayList<>();
 
         for (int i = 0; i < total; i++) {
+            if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
             int progress = i + 1;
             if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(progress, total));
 
@@ -7159,14 +7208,23 @@ public class MainActivity extends AppCompatActivity {
                 List<OcrLineResult> chunkLines = recognizeInputImageLines(
                         InputImage.fromBitmap(chunk, 0),
                         cropStart,
-                        coreStart + Math.max(0, coreEnd - coreStart) / 2
+                        coreStart + Math.max(0, coreEnd - coreStart) / 2,
+                        cancelled
                 );
+                if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
                 boolean firstChunk = i == 0;
                 boolean lastChunk = i == total - 1;
                 for (OcrLineResult line : chunkLines) {
                     int centerY = line.centerY();
                     boolean belongs = (firstChunk || centerY >= coreStart) && (lastChunk || centerY < coreEnd);
                     if (belongs) acceptedLines.add(line);
+                }
+                if (callback != null && progress < total) {
+                    String partial = joinOcrHardBreaks(cleanOcrText(fixPunctuation(joinOcrLines(acceptedLines))));
+                    if (!partial.isEmpty()) {
+                        int completedChunks = progress;
+                        AppExecutors.MAIN.post(() -> callback.onPartialText(partial, completedChunks, total));
+                    }
                 }
             } finally {
                 chunk.recycle();
@@ -7197,12 +7255,17 @@ public class MainActivity extends AppCompatActivity {
         output.append(value);
     }
     public static String performOcrOnPdf(android.net.Uri uri, Context context, TextExtractCallback callback) throws Exception {
+        return performOcrOnPdf(uri, context, callback, null);
+    }
+
+    public static String performOcrOnPdf(android.net.Uri uri, Context context, TextExtractCallback callback, java.util.function.BooleanSupplier cancelled) throws Exception {
         StringBuilder fullText = new StringBuilder(), pendingOcr = new StringBuilder();
         try (android.os.ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(uri, "r")) {
             if (descriptor == null) return "";
             try (android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(descriptor)) {
                 int pages = renderer.getPageCount();
                 for (int i = 0; i < pages; i++) {
+                    if (cancelled != null && cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("OCR已取消");
                     int progress = i + 1;
                     if (callback != null) AppExecutors.MAIN.post(() -> callback.onProgress(progress, pages));
                     try (android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(i)) {
@@ -7210,26 +7273,35 @@ public class MainActivity extends AppCompatActivity {
                         if(!nativeText.trim().isEmpty()){
                             if(pendingOcr.length()>0){appendPdfPageText(fullText,cleanOcrText(fixPunctuation(pendingOcr.toString())));pendingOcr.setLength(0);}
                             appendPdfPageText(fullText,nativeText);
-                            continue;
+                        } else {
+                            long sourcePixels = Math.max(1L, (long) page.getWidth() * page.getHeight());
+                            double scale = Math.min(2.0d, Math.sqrt((double) MAX_PDF_RENDER_PIXELS / sourcePixels));
+                            if (!Double.isFinite(scale) || scale <= 0d) scale = 1d;
+                            int renderWidth = Math.max(1, (int) Math.round(page.getWidth() * scale));
+                            int renderHeight = Math.max(1, (int) Math.round(page.getHeight() * scale));
+                            Bitmap bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888);
+                            try {
+                                bitmap.eraseColor(Color.WHITE);
+                                android.graphics.Matrix matrix = new android.graphics.Matrix();
+                                matrix.setScale(
+                                        renderWidth / (float) Math.max(1, page.getWidth()),
+                                        renderHeight / (float) Math.max(1, page.getHeight())
+                                );
+                                page.render(bitmap, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                String pageText = performOcrOnBitmap(bitmap, context, null, cancelled);
+                                appendPdfPageText(pendingOcr,pageText);
+                            } finally {
+                                bitmap.recycle();
+                            }
                         }
-                        long sourcePixels = Math.max(1L, (long) page.getWidth() * page.getHeight());
-                        double scale = Math.min(2.0d, Math.sqrt((double) MAX_PDF_RENDER_PIXELS / sourcePixels));
-                        if (!Double.isFinite(scale) || scale <= 0d) scale = 1d;
-                        int renderWidth = Math.max(1, (int) Math.round(page.getWidth() * scale));
-                        int renderHeight = Math.max(1, (int) Math.round(page.getHeight() * scale));
-                        Bitmap bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888);
-                        try {
-                            bitmap.eraseColor(Color.WHITE);
-                            android.graphics.Matrix matrix = new android.graphics.Matrix();
-                            matrix.setScale(
-                                    renderWidth / (float) Math.max(1, page.getWidth()),
-                                    renderHeight / (float) Math.max(1, page.getHeight())
-                            );
-                            page.render(bitmap, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                            String pageText = performOcrOnBitmap(bitmap, context, null);
-                            appendPdfPageText(pendingOcr,pageText);
-                        } finally {
-                            bitmap.recycle();
+                    }
+                    if (callback != null && progress < pages && (cancelled == null || !cancelled.getAsBoolean())) {
+                        StringBuilder preview = new StringBuilder(fullText);
+                        if (pendingOcr.length() > 0) appendPdfPageText(preview, cleanOcrText(fixPunctuation(pendingOcr.toString())));
+                        String partialPdf = preview.toString();
+                        if (!partialPdf.isEmpty()) {
+                            int completedPages = progress;
+                            AppExecutors.MAIN.post(() -> callback.onPartialText(partialPdf, completedPages, pages));
                         }
                     }
                 }
@@ -9902,8 +9974,10 @@ public class MainActivity extends AppCompatActivity {
                 btnSaveTxt.setEnabled(editable.length() > 0);
                 boolean changed = actualChange; actualChange = false;
                 if (!changed) return;
-                cancelImport();
-                if (!isRestoringHistory) invalidateDisplayedResultForInputChange(editable);
+                if (!applyingImportStream) {
+                    cancelImport();
+                    if (!isRestoringHistory) invalidateDisplayedResultForInputChange(editable);
+                }
                 tvWordCount.setText(visibleCount + " 字");
                 // The external draft already lives in DraftSync; never republish an old copy later.
                 if (applyingExternalDraft || suppressSymbolCleanup) return;
@@ -9987,7 +10061,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setupMainButtons() {
-        btnImport.setOnClickListener(v -> { AppToast.show(this, "支持 txt、md、docx、pptx、pdf 及各种图片格式。（最多上传20个）", Toast.LENGTH_SHORT); openFilePicker(); });
+        btnImport.setOnClickListener(v -> { if (importing) { cancelImport(true); return; } AppToast.show(this, "支持 txt、md、docx、pptx、pdf 及各种图片格式。（最多上传20个）", Toast.LENGTH_SHORT); openFilePicker(); });
         btnPaste.setOnClickListener(v -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (clipboard != null && clipboard.hasPrimaryClip() && clipboard.getPrimaryClip().getItemCount() > 0) { CharSequence value = clipboard.getPrimaryClip().getItemAt(0).getText(); if (value != null) checkAndPromptCleanup(this, value.toString(), cleaned -> { lastSavedHistoryFileId = null; boolean oldSuppress = suppressSymbolCleanup; suppressSymbolCleanup = true; try { inputText.setText(cleaned); } finally { suppressSymbolCleanup = oldSuppress; } inputSyncHandler.removeCallbacksAndMessages(null); mainSyncDirty = false; DraftSync.publish(sp, cleaned); }); }
@@ -9998,6 +10072,7 @@ public class MainActivity extends AppCompatActivity {
         btnCheck.setOnClickListener(v -> {
             InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); if (manager != null) manager.hideSoftInputFromWindow(v.getWindowToken(), 0);
             if (isCheckingMain) { cancelMainCheck(); return; }
+            if (importing) { cancelImport(true); return; }
             Runnable execute = () -> beginCheck();
             if (!mainInterrupted && (isManuallyEditedOut || hasReviewEdits()) && !displayedResultStale) {
                 CharSequence displayed = outputText.document();
@@ -10394,7 +10469,7 @@ public class MainActivity extends AppCompatActivity {
         activeReturnTopGesture = null;
         resetLivePreview();
         inputSyncHandler.removeCallbacksAndMessages(null);
-        isCheckingMain = false; updateModeAndParamControls(); inferenceGeneration++; importGeneration++; importing = false;
+        isCheckingMain = false; updateModeAndParamControls(); inferenceGeneration++; importGeneration++; importing = false; clearImportEtaDisplay();
         if (instance == this) instance = null;
         isEditorOpen = false; isInputEditorOpen = false;
         super.onDestroy();
@@ -10489,10 +10564,59 @@ public class MainActivity extends AppCompatActivity {
 
     private volatile long importGeneration;
     private boolean importing;
+    private boolean applyingImportStream;
+    private boolean showingImportEta;
+    private Runnable importEtaTimer;
 
-    private void cancelImport() {
+    private static String formatImportEta(long remainingMs) {
+        long sec = Math.max(1L, (remainingMs + 500L) / 1000L);
+        if (sec < 60L) return "约 " + sec + " 秒";
+        long min = sec / 60L, rem = sec % 60L;
+        return rem == 0L ? ("约 " + min + " 分") : ("约 " + min + " 分 " + rem + " 秒");
+    }
+
+    private void clearImportEtaDisplay() {
+        if (importEtaTimer != null) { AppExecutors.MAIN.removeCallbacks(importEtaTimer); importEtaTimer = null; }
+        if (showingImportEta) {
+            showingImportEta = false;
+            if (!isCheckingMain && outputText != null) {
+                outputText.showDocument("");
+                allSentencesBlocks.clear();
+                isManuallyEditedOut = false;
+                setResultStaleWarning(false);
+                if (btnCopy != null) btnCopy.setEnabled(false);
+                if (btnSaveTxt != null) btnSaveTxt.setEnabled(false);
+            }
+        }
+    }
+
+    private void restoreImportButtons() {
+        if (btnImport != null) btnImport.setText("导入");
+        if (btnCheck != null && !isCheckingMain) btnCheck.setText((mainInterrupted || hasDisplayedCorrectionResult()) ? "继续纠错" : "开始纠错");
+    }
+
+    private void applyStreamedImportText(String text) {
+        if (text == null || inputText == null) return;
+        boolean oldStream = applyingImportStream, oldSuppress = suppressSymbolCleanup, oldRestore = isRestoringHistory;
+        applyingImportStream = true; suppressSymbolCleanup = true; isRestoringHistory = true;
+        try {
+            inputText.setText(text);
+        } finally {
+            applyingImportStream = oldStream; suppressSymbolCleanup = oldSuppress; isRestoringHistory = oldRestore;
+        }
+    }
+
+    private void cancelImport() { cancelImport(false); }
+
+    private void cancelImport(boolean notifyUser) {
         importGeneration++;
-        if (importing) { importing = false; if (!isCheckingMain) progressBar.setVisibility(View.INVISIBLE); }
+        if (importing) {
+            importing = false;
+            clearImportEtaDisplay();
+            if (!isCheckingMain) progressBar.setVisibility(View.INVISIBLE);
+            restoreImportButtons();
+            if (notifyUser) AppToast.show(this, "已取消识图", Toast.LENGTH_SHORT);
+        }
     }
 
     private void importSelectedFiles(Intent data) {
@@ -10505,18 +10629,62 @@ public class MainActivity extends AppCompatActivity {
     private void importFiles(List<android.net.Uri> uris) {
         if (uris.isEmpty()) return;
         if (isCheckingMain) cancelMainCheck();
+        clearImportEtaDisplay();
         final long generation = ++importGeneration; importing = true;
+        final long importStartMs = android.os.SystemClock.elapsedRealtime();
+        final int totalFiles = uris.size();
+        final boolean[] hasChunkEta = {false};
         Context app = getApplicationContext();
+        if (btnCheck != null) btnCheck.setText("取消识图");
+        if (btnImport != null) btnImport.setText("停止");
         AppToast.show(this, "正在处理导入文件，请稍候...", Toast.LENGTH_SHORT); progressBar.setMax(100); progressBar.setVisibility(View.VISIBLE); progressBar.setProgress(0);
+        importEtaTimer = new Runnable() {
+            @Override public void run() {
+                if (generation != importGeneration || !importing || isDestroyed() || isFinishing()) return;
+                if (!hasChunkEta[0]) {
+                    long elapsedSec = Math.max(2L, (android.os.SystemClock.elapsedRealtime() - importStartMs + 500L) / 1000L);
+                    showingImportEta = true;
+                    if (outputText != null) outputText.showDocument("正在识图，已耗时 " + elapsedSec + " 秒…");
+                    AppExecutors.MAIN.postDelayed(this, 1000L);
+                }
+            }
+        };
+        AppExecutors.MAIN.postDelayed(importEtaTimer, 2000L);
         AppExecutors.IO.execute(() -> {
+            java.util.function.BooleanSupplier isCancelled = () -> generation != importGeneration || isDestroyed() || isFinishing();
             String singleText = null; StringBuilder combined = null; String failure = ""; int failed = 0;
-            for (int i = 0; i < uris.size(); i++) {
-                if (generation != importGeneration) return;
-                int fileIndex = i; String text = extractTextFromUriSync(app, uris.get(i), new TextExtractCallback() {
+            for (int i = 0; i < totalFiles; i++) {
+                if (isCancelled.getAsBoolean()) return;
+                final int fileIndex = i;
+                final String prefixSoFar = combined != null ? combined.toString() : (singleText != null ? singleText : "");
+                String text = extractTextFromUriSync(app, uris.get(i), new TextExtractCallback() {
                     @Override public void onStart() {}
-                    @Override public void onProgress(int progress, int max) { int overall = fileIndex * 100 / uris.size() + progress * 100 / Math.max(1, max) / uris.size(); AppExecutors.MAIN.post(() -> { if (generation == importGeneration && !isDestroyed()) progressBar.setProgress(overall); }); }
+                    @Override public void onProgress(int progress, int max) {
+                        int overall = fileIndex * 100 / totalFiles + progress * 100 / Math.max(1, max) / totalFiles;
+                        AppExecutors.MAIN.post(() -> { if (generation == importGeneration && importing && !isDestroyed()) progressBar.setProgress(overall); });
+                    }
                     @Override public void onExtracted(String text) {}
-                });
+                    @Override public void onPartialText(String partialText, int completed, int total) {
+                        if (generation != importGeneration || !importing || isDestroyed() || isFinishing()) return;
+                        String streamed = prefixSoFar.isEmpty() ? partialText : (partialText.isEmpty() ? prefixSoFar : prefixSoFar + "\n\n---------------------------------\n\n" + partialText);
+                        applyStreamedImportText(streamed);
+                        double doneFrac = (fileIndex + (double) completed / Math.max(1, total)) / totalFiles;
+                        long elapsedMs = android.os.SystemClock.elapsedRealtime() - importStartMs;
+                        if (doneFrac > 0.0 && doneFrac < 1.0) {
+                            long estTotalMs = Math.round(elapsedMs / doneFrac);
+                            long remainingMs = Math.max(0L, estTotalMs - elapsedMs);
+                            if (estTotalMs > 2000L || elapsedMs > 2000L) {
+                                hasChunkEta[0] = true;
+                                showingImportEta = true;
+                                String status = totalFiles > 1
+                                        ? "正在识图（第 " + (fileIndex + 1) + "/" + totalFiles + " 个文件，第 " + completed + "/" + total + " 段）… 预计还需" + formatImportEta(remainingMs)
+                                        : "正在识图（第 " + completed + "/" + total + " 段）… 预计还需" + formatImportEta(remainingMs);
+                                if (outputText != null) outputText.showDocument(status);
+                            }
+                        }
+                    }
+                }, isCancelled);
+                if (isCancelled.getAsBoolean()) return;
                 if (!isBlankText(text)) {
                     if (singleText == null && combined == null) { singleText = text; }
                     else {
@@ -10524,7 +10692,24 @@ public class MainActivity extends AppCompatActivity {
                         combined.append("\n\n---------------------------------\n\n").append(text);
                     }
                 } else { failed++; failure = getLastExtractError(); }
+                if (totalFiles > 1 && i + 1 < totalFiles) {
+                    String batchSoFar = combined != null ? combined.toString() : (singleText != null ? singleText : "");
+                    int completedFiles = i + 1;
+                    long elapsedMs = android.os.SystemClock.elapsedRealtime() - importStartMs;
+                    AppExecutors.MAIN.post(() -> {
+                        if (generation != importGeneration || !importing || isDestroyed() || isFinishing()) return;
+                        if (!batchSoFar.isEmpty()) applyStreamedImportText(batchSoFar);
+                        long estTotalMs = Math.round(elapsedMs * (double) totalFiles / completedFiles);
+                        long remainingMs = Math.max(0L, estTotalMs - elapsedMs);
+                        if (estTotalMs > 2000L || elapsedMs > 2000L) {
+                            hasChunkEta[0] = true;
+                            showingImportEta = true;
+                            if (outputText != null) outputText.showDocument("正在识图（已完成 " + completedFiles + "/" + totalFiles + " 个文件）… 预计还需" + formatImportEta(remainingMs));
+                        }
+                    });
+                }
             }
+            if (isCancelled.getAsBoolean()) return;
             String finalText = combined != null ? combined.toString() : (singleText != null ? singleText : "");
             combined = null; singleText = null;
             final boolean hasContent = !isBlankText(finalText);
@@ -10532,7 +10717,10 @@ public class MainActivity extends AppCompatActivity {
             final int bgWordCount = hasContent ? countLettersOrDigits(finalText, 0, finalText.length()) : 0;
             String detail = failure; int failedCount = failed; AppExecutors.MAIN.post(() -> {
                 if (generation != importGeneration || isDestroyed() || isFinishing()) return;
-                importing = false; progressBar.setVisibility(View.INVISIBLE);
+                importing = false;
+                clearImportEtaDisplay();
+                progressBar.setVisibility(View.INVISIBLE);
+                restoreImportButtons();
                 if (hasContent) checkAndPromptCleanup(this, finalText, symbolFlags, cleaned -> {
                     if (generation != importGeneration || isDestroyed() || isFinishing()) return;
                     lastSavedHistoryFileId = null;
