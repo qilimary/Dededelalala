@@ -7143,23 +7143,60 @@ public class MainActivity extends AppCompatActivity {
         return boundaries;
     }
 
-    // 仅在 OCR 导入路径拼接硬换行；保留空行、明确段末标点及缩进。
+    private static final Pattern OCR_HEADER_LINE = Pattern.compile("^(?:第[0-9一二三四五六七八九十百千万]+[章节回卷部篇]|[0-9]{1,2}:[0-9]{2}(?:\\s|$))");
+    private static final Pattern OCR_LIST_LINE = Pattern.compile("^(?:[一二三四五六七八九十]+、|[（(]?[0-9]+[）).、]|[•·\\-—]\\s)");
+    private static int ocrVisualWidth(String s) {
+        int w = 0;
+        for (int i = 0; i < s.length(); i++) w += s.charAt(i) > 127 ? 2 : 1;
+        return w;
+    }
+    // 智能拼接 OCR 长图硬换行：仅在达到正文行宽或句中续接标点时拼接，保留空行、标题、时间戳、诗歌、列表与缩进段。
     private static String joinOcrHardBreaks(String text) {
-        StringBuilder joined = new StringBuilder(text.length());
-        int start = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c != '\n') continue;
-            int end = i;
-            while (end > start && (text.charAt(end - 1) == ' ' || text.charAt(end - 1) == '\t'
-                    || text.charAt(end - 1) == '\r' || text.charAt(end - 1) == '　')) end--;
-            boolean merge = end > start && i + 1 < text.length()
-                    && isChinese(text.charAt(i + 1))
-                    && "。！？!?．.；;…：:！？”’」』）】》〉\"".indexOf(text.charAt(end - 1)) < 0;
-            joined.append(text, start, merge ? end : i + 1);
-            start = i + 1;
+        if (text == null || text.indexOf('\n') < 0) return text == null ? "" : text;
+        String[] lines = text.split("\n", -1);
+        List<Integer> widths = new ArrayList<>(lines.length);
+        for (String l : lines) { String t = l.trim(); if (!t.isEmpty()) widths.add(ocrVisualWidth(t)); }
+        java.util.Collections.sort(widths);
+        int typical = widths.size() >= 3 ? widths.get((int) ((widths.size() - 1) * 0.8)) : 0;
+        int wrapThreshold = typical >= 18 ? Math.max(18, (int) Math.floor(typical * 0.68)) : 22;
+        List<String> merged = new ArrayList<>(lines.length);
+        String prevRawTrim = "";
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            if (i == 0) { merged.add(raw); prevRawTrim = raw.trim(); continue; }
+            String prev = merged.get(merged.size() - 1);
+            int aEnd = prev.length();
+            while (aEnd > 0 && " \t\r　".indexOf(prev.charAt(aEnd - 1)) >= 0) aEnd--;
+            String a = prev.substring(0, aEnd);
+            int bStart = 0;
+            while (bStart < raw.length() && " \t\r　".indexOf(raw.charAt(bStart)) >= 0) bStart++;
+            String b = raw.substring(bStart);
+            boolean merge = false;
+            if (!prevRawTrim.isEmpty() && !b.isEmpty()) {
+                boolean indented = raw.startsWith("　") || raw.startsWith("  ") || raw.startsWith("\t");
+                if (!indented && !OCR_HEADER_LINE.matcher(b).find() && !OCR_LIST_LINE.matcher(b).find() && !OCR_HEADER_LINE.matcher(prevRawTrim).find()) {
+                    char lastC = prevRawTrim.charAt(prevRawTrim.length() - 1);
+                    char firstC = b.charAt(0);
+                    if ("。！？!?．.；;…：:”’」』）】》〉\"".indexOf(lastC) < 0) {
+                        if ("，,、—（(《“「『".indexOf(lastC) >= 0 && (isChinese(firstC) || Character.isLetterOrDigit(firstC) || "“「『（(《".indexOf(firstC) >= 0)) {
+                            merge = true;
+                        } else if ((isChinese(lastC) || Character.isLetterOrDigit(lastC)) && ocrVisualWidth(prevRawTrim) >= wrapThreshold
+                                && (isChinese(firstC) || "，。、；：？！…”’」』）】》〉“「『（(《".indexOf(firstC) >= 0)) {
+                            merge = true;
+                        }
+                    }
+                }
+            }
+            if (merge) merged.set(merged.size() - 1, a + b);
+            else merged.add(raw);
+            prevRawTrim = raw.trim();
         }
-        return joined.append(text, start, text.length()).toString();
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < merged.size(); i++) {
+            if (i > 0) out.append('\n');
+            out.append(merged.get(i));
+        }
+        return out.toString();
     }
 
     private static String joinOcrLines(List<OcrLineResult> lines) {
