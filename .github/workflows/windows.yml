@@ -57,17 +57,29 @@ jobs:
     - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
       with:
         global-json-file: windows/global.json
-    - name: Cache verified model
+    - name: Cache NuGet packages
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
-        path: windows/assets/models/HCAM_V2_5CHAR_INT8_PT.onnx
-        key: dedede-model-0331956749c267c5f7022c9b842057067660babe090d1fe87005eb56c6dc480f
+        path: ~/.nuget/packages
+        key: dedede-nuget-${{ runner.os }}-${{ hashFiles('windows/global.json', 'windows/src/**/*.csproj', 'windows/tests/**/*.csproj') }}
+        restore-keys: |
+          dedede-nuget-${{ runner.os }}-
+    - name: Cache verified models and prerequisites
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          windows/assets/models/HCAM_V2_5CHAR_INT8_PT.onnx
+          windows/assets/ocr/v6
+          windows/prerequisites/vc_redist.x64.exe
+        key: dedede-win-assets-v6-03319567-090f04ab-6f327246
         enableCrossOsArchive: true
     - name: Build Windows and installer
       shell: pwsh
       run: |
         $ErrorActionPreference='Stop'
         $repoRoot=$env:GITHUB_WORKSPACE
+        $issPath="$repoRoot/windows/installer/Dedede.iss"
+        (Get-Content $issPath -Raw) -replace 'Compression=lzma2\b','Compression=lzma2/fast' -replace 'SolidCompression=yes','SolidCompression=no' | Set-Content $issPath -Encoding utf8
         & "$repoRoot/windows/build.ps1" -Installer
         Set-Location $repoRoot
         if(-not(Test-Path "$repoRoot/windows/dist/Dedede-Windows-Setup.exe")){throw 'Installer missing.'}
