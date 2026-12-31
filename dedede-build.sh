@@ -3021,7 +3021,7 @@ public final class CorrectionCore {
             for (int start = 0; start < n;) {
                 if (cancelled.getAsBoolean()) return null;
                 int end = start;
-                boolean hasHan = false, hasLatin = false, hasOtherScript = false, hasAscii = false, hasChinese = false, technicalHint = false, hasDouble = false;
+                boolean hasHan = false, hasLatin = false, hasOtherScript = false, hasAscii = false, hasChinese = false, technicalHint = false, hasDouble = false, hasBracket = false;
                 while (end < n && text.charAt(end) != '\n' && text.charAt(end) != '\r') {
                     char c = text.charAt(end++);
                     if (doubleMark(c)) hasDouble = true;
@@ -3031,6 +3031,7 @@ public final class CorrectionCore {
                         else if (c == '.' || ASCII.indexOf(c) >= 0 || "()\"'".indexOf(c) >= 0) hasAscii = true;
                         else if (!Character.isWhitespace(c)) technicalHint = true;
                     } else if (c == '。' || CHINESE.indexOf(c) >= 0 || "（）".indexOf(c) >= 0) hasChinese = true;
+                    else if (c == '【' || c == '】') hasBracket = true;
                     else if (Character.isLetter(c)) hasOtherScript = true;
                     if ((end & 4095) == 0 && cancelled.getAsBoolean()) return null;
                 }
@@ -3040,7 +3041,7 @@ public final class CorrectionCore {
                     char marker = text.charAt(first);
                     if (!fenced) { fenced = true; fenceChar = marker; }
                     else if (marker == fenceChar) fenced = false;
-                } else if (!fenced && !hasOtherScript && ((hasHan && (hasAscii || hasDouble)) || (hasLatin && hasChinese))) {
+                } else if (!fenced && !hasOtherScript && ((hasHan && (hasAscii || hasDouble || hasBracket)) || (hasLatin && hasChinese))) {
                     // Never modify indented code, tables, markup, formulas or recognisable code lines.
                     boolean isCodeLine = technicalHint && CODE.matcher(text).region(start, end).find();
                     if ((first == start || text.charAt(start) != '\t') && first - start < 4 && !isCodeLine) {
@@ -3053,8 +3054,8 @@ public final class CorrectionCore {
                             }
                         }
                         if (hasHan && hasDouble && !inheritedQuote) edits = doubleQuotes(text, edits, repairs, start, end, technical, custom, exact, literal, people);
-                        int paren = -1, parenDepth = 0, quote = -1, single = -1, chineseDouble = -1;
-                        boolean nested = false;
+                        int paren = -1, parenDepth = 0, sq = -1, sqDepth = 0, quote = -1, single = -1, chineseDouble = -1;
+                        boolean nested = false, sqNested = false;
                         for (int i = start; i < end; i++) {
                             if ((i & 4095) == 0 && cancelled.getAsBoolean()) return null;
                             char c = text.charAt(i);
@@ -3079,12 +3080,20 @@ public final class CorrectionCore {
                                     if (!nested) edits = pair(text, edits, paren, i, start, end, technical, custom, exact, quoted, hasHan, false);
                                     paren = -1;
                                 }
+                            } else if (c == '[' || c == '【') { if (sqDepth++ == 0) { sq = i; sqNested = false; } else sqNested = true; }
+                            else if (c == ']' || c == '】') {
+                                if (sqDepth > 0 && --sqDepth == 0) {
+                                    if (!sqNested && sq >= 0 && hasHan && ((text.charAt(sq) == '【' && c == ']') || (text.charAt(sq) == '[' && c == '】')))
+                                        edits = pairSquare(text, edits, sq, i, start, technical, custom, exact, literal);
+                                    sq = -1;
+                                }
                             } else if (c == '“') {
                                 chineseDouble = i;
                             } else if (c == '”') {
                                 if (chineseDouble >= 0) edits = chineseQuote(text, edits, chineseDouble, i, start, end, technical, custom, exact, literal, quoted);
                                 chineseDouble = -1;
                             } else if (c == '"' || c == '\'') {
+                                if (c == '\'' && edits != null && edits[i] != 0) continue;
                                 // English apostrophes and escaped or unmatched quotes are not punctuation errors.
                                 if (c == '\'' && ((i > start && latin(text.charAt(i - 1))) || (i + 1 < end && latin(text.charAt(i + 1))))) continue;
                                 if (i > start && text.charAt(i - 1) == '\\') continue;
@@ -3235,7 +3244,21 @@ public final class CorrectionCore {
             if(line.contains("半角引号")||line.contains("半角双引号")||line.contains("英文双引号")||line.contains("ASCII引号")||line.contains("ASCII双引号"))return edits;
             // Validate every pair before committing, so one ambiguous mark cannot shift all later quote roles.
             if(marks.size()%2==0) {
-                for(int k=0;k<marks.size();k+=2){int a=marks.get(k),b=marks.get(k+1);if(s.charAt(a)=='”'||s.charAt(b)=='“'||!quoteBoundary(s,a,b,start,end))return edits;}
+                for(int k=0;k<marks.size();k+=2){
+                    int a=marks.get(k),b=marks.get(k+1);
+                    if(!quoteBoundary(s,a,b,start,end))return edits;
+                    char lm=s.charAt(a),rm=s.charAt(b);
+                    if(lm=='”'&&rm=='“')return edits; // Never touch reversed ”...“ (may span two unclosed quotes).
+                    if(lm=='“'&&rm=='“'){
+                        int rNext=neighbor(s,b+1,start,end,1);
+                        boolean safeClose=b>a+1&&("。！？!?…—".indexOf(s.charAt(b-1))>=0||rNext<0||"，。！？；：、）】".indexOf(s.charAt(rNext))>=0);
+                        if(!safeClose)return edits;
+                    }else if(lm=='”'&&rm=='”'){
+                        int lPrev=neighbor(s,a-1,start,end,-1);
+                        boolean safeOpen=lPrev<0||"，：。！？；—,:（【".indexOf(s.charAt(lPrev))>=0;
+                        if(!safeOpen)return edits;
+                    }else if(lm=='”'||rm=='“')return edits;
+                }
                 // A curly outer pair containing two straight quotes could be a nested quotation,
                 // not two broken mixed pairs. Leave such ambiguous structures unchanged.
                 for(int k=0;k+3<marks.size();k+=2){
@@ -3256,11 +3279,23 @@ public final class CorrectionCore {
                 int qLast=marks.get(marks.size()-1),segA=marks.get(marks.size()-2)+1,segB=end;
                 while(segA<qLast&&Character.isWhitespace(s.charAt(segA)))segA++;
                 while(segB>qLast+1&&Character.isWhitespace(s.charAt(segB-1)))segB--;
-                if(s.charAt(qLast)=='“'&&segB>qLast+1){
+                if(s.charAt(qLast)!='”'&&segB>qLast+1){
                     int prevCharIdx=neighbor(s,qLast-1,segA,qLast,-1);
                     boolean validLead=qLast==segA||speechIntro(s,segA,qLast)||dialogueIntro(s,segA,qLast)
                         ||(prevCharIdx>=0&&"，：。！？；—,:".indexOf(s.charAt(prevCharIdx))>=0);
-                    if(validLead&&dialogueBody(s,qLast+1,segB,start,tech,literal,false)&&safeFollowing(s,end)
+                    // Misrecognized/mistyped stray single quote closing an unclosed “ at paragraph end (e.g. “...。')
+                    if(validLead&&segB>qLast+2&&straySingleQuote(s.charAt(segB-1))&&!locked(segB-1,start,tech,custom,exact,literal)
+                            &&strayClosingBody(s,qLast+1,segB-1,start,tech,literal)){
+                        if(edits==null)edits=new char[s.length()];
+                        edits[segB-1]='”';
+                        if(s.charAt(qLast)!='“')edits[qLast]='“';
+                        if(!locked(segB-2,start,tech,custom,exact,literal)){
+                            if(s.charAt(segB-2)=='!')edits[segB-2]='！';
+                            else if(s.charAt(segB-2)=='?')edits[segB-2]='？';
+                        }
+                        return edits;
+                    }
+                    if(s.charAt(qLast)=='“'&&validLead&&dialogueBody(s,qLast+1,segB,start,tech,literal,false)&&safeFollowing(s,end)
                             &&!locked(segB-1,start,tech,custom,exact,literal)){
                         char lastChar=s.charAt(segB-1); if(lastChar=='!')lastChar='！'; if(lastChar=='?')lastChar='？';
                         repairs.put(segB-1,String.valueOf(lastChar)+"”");
@@ -3272,6 +3307,37 @@ public final class CorrectionCore {
             while(a<b&&Character.isWhitespace(s.charAt(a)))a++;
             while(b>a&&Character.isWhitespace(s.charAt(b-1)))b--;
             char mark=s.charAt(q);
+            // Stray single quote closing an unclosed “ at paragraph end (e.g. “我更看感觉。')
+            if(mark!='”'&&b>q+2&&straySingleQuote(s.charAt(b-1))&&!locked(b-1,start,tech,custom,exact,literal)
+                    &&strayClosingBody(s,q+1,b-1,start,tech,literal)){
+                if(edits==null)edits=new char[s.length()];
+                edits[b-1]='”';
+                if(mark!='“')edits[q]='“';
+                if(!locked(b-2,start,tech,custom,exact,literal)){
+                    if(s.charAt(b-2)=='!')edits[b-2]='！';
+                    else if(s.charAt(b-2)=='?')edits[b-2]='？';
+                }
+                return edits;
+            }
+            // Mirror: stray single quote opening an unmatched ” (e.g. '你对什么样的人有感觉？” or 他说：'我更看感觉。”)
+            if(mark!='“'&&q>a+2){
+                int opener=-1;
+                if(straySingleQuote(s.charAt(a)))opener=a;
+                else {
+                    for(int j=q-1;j>a;j--){
+                        if(straySingleQuote(s.charAt(j))){
+                            int lIdx=neighbor(s,j-1,a,j,-1);
+                            if(lIdx>=a&&"，：。！？；—,:".indexOf(s.charAt(lIdx))>=0){opener=j;break;}
+                        }
+                    }
+                }
+                if(opener>=0&&!locked(opener,start,tech,custom,exact,literal)&&strayClosingBody(s,opener+1,q,start,tech,literal)){
+                    if(edits==null)edits=new char[s.length()];
+                    edits[opener]='“';
+                    if(mark!='”')edits[q]='”';
+                    return edits;
+                }
+            }
             // Missing closer: explicit speech prefix, one complete sentence, and a reliable paragraph/document boundary.
             boolean explicit=speechIntro(s,a,q), action=dialogueIntro(s,a,q)&&!explicit;
             boolean shortActor=shortActorIntro(s,a,q,people)&&personalSpeech(s,q+1,b);
@@ -3395,6 +3461,23 @@ public final class CorrectionCore {
             }
             return words;
         }
+        private static boolean straySingleQuote(char c) { return c == '\'' || c == '’' || c == '‘' || c == '＇'; }
+        private static boolean strayClosingBody(String s, int a, int b, int start, boolean[] tech, boolean[] literal) {
+            if (b - a < 2 || b - a > 512) return false;
+            if ("。！？!?…—".indexOf(s.charAt(b - 1)) < 0) return false;
+            if (!quoteBody(s, a, b, start, tech, literal)) return false;
+            for (int j = a; j < b; j++) if (straySingleQuote(s.charAt(j))) return false;
+            return true;
+        }
+        private static char[] pairSquare(String s, char[] edits, int open, int close, int start,
+                boolean[] tech, boolean[] custom, boolean[] exact, boolean[] literal) {
+            if (open < 0 || close - open < 2 || close - open > 512 || locked(open, start, tech, custom, exact, literal) || locked(close, start, tech, custom, exact, literal)) return edits;
+            for (int k = open + 1; k < close; k++) if (locked(k, start, tech, custom, exact, literal)) return edits;
+            if (edits == null) edits = new char[s.length()];
+            if (s.charAt(open) == '[') edits[open] = '【';
+            if (s.charAt(close) == ']') edits[close] = '】';
+            return edits;
+        }
         private static char[] pair(String s, char[] edits, int open, int close, int start, int end,
                 boolean[] tech, boolean[] custom, boolean[] exact, boolean[] literal, boolean hasHan, boolean quotes) {
             if (open < 0 || close - open < 2 || close - open > 512 || locked(open, start, tech, custom, exact, literal) || locked(close, start, tech, custom, exact, literal)) return edits;
@@ -3404,7 +3487,8 @@ public final class CorrectionCore {
                 char c = s.charAt(k); h |= han(c); e |= latin(c);
             }
             char a = s.charAt(open), b = s.charAt(close), x = a, y = b;
-            if (h && !e) {
+            boolean mixedFullHalfParen = !quotes && hasHan && ((a == '（' && b == ')') || (a == '(' && b == '）'));
+            if ((h && !e) || mixedFullHalfParen) {
                 if (quotes) { x = a == '"' ? '“' : '‘'; y = a == '"' ? '”' : '’'; }
                 else { x = '（'; y = '）'; }
             } else if (!hasHan && e && !quotes) { x = '('; y = ')'; }
@@ -7828,17 +7912,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static String closeMissingQuotePair(String para, String nextPara, char openQ, char closeQ) {
-        int openCount = 0, closeCount = 0;
+        int openCount = 0, closeCount = 0, lastOpenIdx = -1;
         char lastQuote = 0;
         for (int i = 0; i < para.length(); i++) {
             char c = para.charAt(i);
-            if (c == openQ) { openCount++; lastQuote = openQ; }
+            if (c == openQ) { openCount++; lastQuote = openQ; lastOpenIdx = i; }
             else if (c == closeQ) { closeCount++; lastQuote = closeQ; }
         }
         if (openCount != closeCount + 1 || lastQuote != openQ) return para;
         int end = para.length();
         while (end > 0 && Character.isWhitespace(para.charAt(end - 1))) end--;
         if (end == 0) return para;
+        // 句末右双引号被 OCR 误识为单引号/直引号（如 “...。'），且该引语内无左单引号时直接纠正为配对右引号。
+        if (openQ == '“' && closeQ == '”' && end >= 2
+                && "'’‘＇\"＂".indexOf(para.charAt(end - 1)) >= 0
+                && "。！？!?…—".indexOf(para.charAt(end - 2)) >= 0) {
+            boolean hasInnerSingle = false;
+            for (int i = lastOpenIdx + 1; i < end - 1; i++) {
+                if ("'’‘＇".indexOf(para.charAt(i)) >= 0) { hasInnerSingle = true; break; }
+            }
+            if (!hasInnerSingle) return para.substring(0, end - 1) + closeQ + para.substring(end);
+        }
         char tail = para.charAt(end - 1);
         if ("。！？…—".indexOf(tail) < 0) return para;
         if (startsWithUnmatchedClose(nextPara, openQ, closeQ)) return para;
