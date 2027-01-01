@@ -2222,7 +2222,8 @@ public final class TextLogicAuditor {
     public static final String NOTE_ORDINAL_DUP = "序号重复";
     public static final String PREFIX_ORDINAL_MISSING = "缺少序号";
     public static final String PREFIX_ORDINAL_SKIP = "序号跳号，前项为";
-    public static final String NOTE_HIGH_REPEAT = "高频重复";
+    public static final String PREFIX_REPEAT_SAME = "同段已重复出现";
+    public static final String PREFIX_REPEAT_FIVE = "使用频次过高，近5段已重复出现";
 
     public static boolean isLogicNote(String exp) {
         if (exp == null || exp.isEmpty()) return false;
@@ -2237,7 +2238,8 @@ public final class TextLogicAuditor {
                 || NOTE_ORDINAL_DUP.equals(exp)
                 || exp.startsWith(PREFIX_ORDINAL_MISSING)
                 || exp.startsWith(PREFIX_ORDINAL_SKIP)
-                || NOTE_HIGH_REPEAT.equals(exp);
+                || exp.startsWith(PREFIX_REPEAT_SAME)
+                || exp.startsWith(PREFIX_REPEAT_FIVE);
     }
 
     public static final class Advisory {
@@ -2722,7 +2724,10 @@ public final class TextLogicAuditor {
                 if (samePara >= 3 || fivePara >= 4) {
                     if (pIdx == lastFlaggedPara) continue;
                     String tok = text.substring(off, off + wLen);
-                    hits.add(new Advisory(off, off + wLen, tok, NOTE_HIGH_REPEAT));
+                    String note = samePara >= 3
+                            ? (PREFIX_REPEAT_SAME + samePara + "次")
+                            : (PREFIX_REPEAT_FIVE + fivePara + "次");
+                    hits.add(new Advisory(off, off + wLen, tok, note));
                     lastFlaggedPara = pIdx;
                 }
             }
