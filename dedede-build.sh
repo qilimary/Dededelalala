@@ -2213,9 +2213,7 @@ import java.util.regex.Pattern;
 public final class TextLogicAuditor {
     public static final String NOTE_DATE_INVALID = "该月无此日期";
     public static final String NOTE_MONTH_INVALID = "月份有误";
-    public static final String NOTE_TIME_INVALID = "时间有误";
     public static final String NOTE_YEAR_TYPO = "年份疑多打一位";
-    public static final String NOTE_WEEKDAY_ARABIC = "星期宜用汉字";
     public static final String PREFIX_WEEKDAY_MISMATCH = "日期与星期不符，实为";
     public static final String NOTE_QUOTE_UNCLOSED = "引号未闭合";
     public static final String NOTE_QUOTE_EXTRA = "多余右引号";
@@ -2233,9 +2231,7 @@ public final class TextLogicAuditor {
         if (exp == null || exp.isEmpty()) return false;
         return NOTE_DATE_INVALID.equals(exp)
                 || NOTE_MONTH_INVALID.equals(exp)
-                || NOTE_TIME_INVALID.equals(exp)
                 || NOTE_YEAR_TYPO.equals(exp)
-                || NOTE_WEEKDAY_ARABIC.equals(exp)
                 || exp.startsWith(PREFIX_WEEKDAY_MISMATCH)
                 || NOTE_QUOTE_UNCLOSED.equals(exp)
                 || NOTE_QUOTE_EXTRA.equals(exp)
@@ -2271,13 +2267,11 @@ public final class TextLogicAuditor {
     }
 
     private static final Pattern DATE_PATTERN = Pattern.compile(
-            "(?:(1\\d{3}|2\\d{3})\\s*年\\s*)?(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*([日号])");
+            "(?:(?<![0-9])(1\\d{3}|2\\d{3})\\s*年\\s*)?(?<![0-9.])(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*([日号])");
     private static final Pattern DATE_WEEKDAY_PATTERN = Pattern.compile(
-            "(19\\d{2}|20\\d{2}|2100)\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]\\s*[（(\\s，,]*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?![0-9A-Za-z])");
+            "(?<![0-9])(19\\d{2}|20\\d{2}|2100)\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号](?:\\s*[（(\\s]*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?![至到前后起止~～—\\-、和与及或一二三四五六七八九十0-9A-Za-z])|\\s*[，,]\\s*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?=$|[，,。；;！!？?\\s]))");
     private static final Pattern STANDALONE_WEEKDAY_ARABIC = Pattern.compile(
-            "((?:星期|礼拜)([1-7]))(?![0-9A-Za-z])");
-    private static final Pattern CN_TIME_PATTERN = Pattern.compile(
-            "(?<![0-9])(\\d{1,2})\\s*[点时]\\s*(\\d{1,2})\\s*分");
+            "((?:星期|礼拜)([1-7]))(?![0-9A-Za-z\\-~～—]|、\\d|[至到]\\d)");
     private static final Pattern YEAR_5DIGIT_PATTERN = Pattern.compile(
             "(?<![0-9])((?:19[89]|20[0-3])\\d{2})\\s*年");
     private static final Pattern ORDINAL_A = Pattern.compile(
@@ -2437,7 +2431,7 @@ public final class TextLogicAuditor {
                     MainActivity.TextBlock nb = new MainActivity.TextBlock(orig, target, true, 1f, 6);
                     nb.modelCorrected = adv.candidate != null ? adv.candidate : orig;
                     nb.exp = adv.note;
-                    nb.restoreGroup = "logic:" + adv.note;
+                    nb.restoreGroup = (adv.note != null && !adv.note.isEmpty()) ? ("logic:" + adv.note) : "logic:weekday_arabic";
                     updated.add(nb);
                     added++;
                     localPos = adv.end;
@@ -2476,7 +2470,10 @@ public final class TextLogicAuditor {
         String prefix = para.substring(from, matchStart);
         return prefix.contains("农历") || prefix.contains("阴历") || prefix.contains("夏历")
                 || prefix.contains("旧历") || prefix.contains("腊月") || prefix.contains("正月")
-                || prefix.contains("闰");
+                || prefix.contains("闰") || prefix.contains("星历") || prefix.contains("新历")
+                || prefix.contains("藏历") || prefix.contains("佛历") || prefix.contains("回历")
+                || prefix.contains("伊斯兰历") || prefix.contains("火星历") || prefix.contains("宇宙历")
+                || prefix.contains("帝国历") || prefix.contains("纪元");
     }
 
     private static boolean isLeapYear(int y) {
@@ -2514,8 +2511,13 @@ public final class TextLogicAuditor {
             int maxDay;
             if (yStr != null) {
                 int year = Integer.parseInt(yStr);
-                maxDay = maxDaysInMonth(year, month);
-                if (day > maxDay) invalid = true;
+                if (year < 1583 && month == 2) {
+                    maxDay = 29;
+                    if (day > 29) invalid = true;
+                } else {
+                    maxDay = maxDaysInMonth(year, month);
+                    if (day > maxDay) invalid = true;
+                }
             } else {
                 if (month == 2) {
                     maxDay = 28;
@@ -2543,8 +2545,9 @@ public final class TextLogicAuditor {
             int month = Integer.parseInt(m.group(2));
             int day = Integer.parseInt(m.group(3));
             if (month < 1 || month > 12 || day < 1 || day > maxDaysInMonth(year, month)) continue;
-            String fullWeek = m.group(4);
-            char wkChar = m.group(5).charAt(0);
+            int gIdx = m.group(4) != null ? 4 : 6;
+            String fullWeek = m.group(gIdx);
+            char wkChar = m.group(gIdx + 1).charAt(0);
             int written = weekdayCharToIndex(wkChar);
             if (written < 0) continue;
             int actual = dayOfWeek(year, month, day);
@@ -2552,11 +2555,11 @@ public final class TextLogicAuditor {
             char actualChar = actual == 0 ? (wkChar == '天' ? '天' : '日') : "日一二三四五六".charAt(actual);
             String candidate = prefix + actualChar;
             if (actual != written) {
-                hits.add(new Advisory(pStart + m.start(4), pStart + m.end(4), candidate,
+                hits.add(new Advisory(pStart + m.start(gIdx), pStart + m.end(gIdx), candidate,
                         PREFIX_WEEKDAY_MISMATCH + candidate, true));
             } else if (wkChar >= '1' && wkChar <= '7') {
-                hits.add(new Advisory(pStart + m.start(4), pStart + m.end(4), candidate,
-                        NOTE_WEEKDAY_ARABIC, true));
+                hits.add(new Advisory(pStart + m.start(gIdx), pStart + m.end(gIdx), candidate,
+                        "", true));
             }
         }
     }
@@ -2588,20 +2591,22 @@ public final class TextLogicAuditor {
             int idx = weekdayCharToIndex(d);
             if (idx < 0) continue;
             String candidate = fullWeek.substring(0, fullWeek.length() - 1) + "日一二三四五六".charAt(idx);
-            hits.add(new Advisory(gStart, gEnd, candidate, NOTE_WEEKDAY_ARABIC, true));
-        }
-        Matcher mt = CN_TIME_PATTERN.matcher(para);
-        while (mt.find()) {
-            int hour = Integer.parseInt(mt.group(1));
-            int min = Integer.parseInt(mt.group(2));
-            if ((hour > 24 && hour <= 29) || (hour == 24 && min > 0 && min <= 99) || (hour <= 23 && min >= 60 && min <= 99)) {
-                hits.add(new Advisory(pStart + mt.start(), pStart + mt.end(), mt.group(0), NOTE_TIME_INVALID));
-            }
+            hits.add(new Advisory(gStart, gEnd, candidate, "", true));
         }
         Matcher my = YEAR_5DIGIT_PATTERN.matcher(para);
         while (my.find()) {
-            hits.add(new Advisory(pStart + my.start(), pStart + my.end(), my.group(0), NOTE_YEAR_TYPO));
+            if (isRepeatedDigitYearTypo(my.group(1))) {
+                hits.add(new Advisory(pStart + my.start(), pStart + my.end(), my.group(0), NOTE_YEAR_TYPO));
+            }
         }
+    }
+
+    private static boolean isRepeatedDigitYearTypo(String y) {
+        if (y.length() != 5 || y.endsWith("00")) return false;
+        for (int i = 0; i < 4; i++) {
+            if (y.charAt(i) == y.charAt(i + 1)) return true;
+        }
+        return false;
     }
 
     private static void checkPairedPunctuation(String para, int pStart, boolean nextStartsWithQuote, List<Advisory> hits) {
