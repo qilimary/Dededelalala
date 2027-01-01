@@ -2187,6 +2187,528 @@ final class TermMatcher {
 }
 DEDEDE_SOURCE_EOF
 
+cat > "app/src/main/java/com/app/dedede/TextLogicAuditor.java" <<'DEDEDE_SOURCE_EOF'
+package com.app.dedede;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 文档级逻辑体检（只提醒、不强制改写原文；可明确修正的项提供一键「采用修改」候选）：
+ * 1. 公历非法日期（该月无此日期，含非闰年2月29日；跳过农历/阴历） -> 提供当月最后一天候选
+ * 2. 公历日期与星期不符（1900-2100年） -> 提供正确星期候选
+ * 3. 段内成对中文标点未闭合/多余（“”、（）、《》；跳过多段对话续引与代码块） -> 多余右标点提供一键删除候选
+ * 4. 行首中文序号跳号/重复（一、 / （一）） -> 重复及缺1项时提供顺延序号候选
+ * 5. 高频重复词提醒（同段非连续>=3次、三段内累积>=4次、2500字内累积>=6次；自动合并“非常非常非常”等刻意叠用）
+ */
+public final class TextLogicAuditor {
+    public static final String NOTE_DATE_INVALID = "该月无此日期";
+    public static final String PREFIX_WEEKDAY_MISMATCH = "星期不符，实为";
+    public static final String NOTE_QUOTE_UNCLOSED = "引号未闭合";
+    public static final String NOTE_QUOTE_EXTRA = "多余右引号";
+    public static final String NOTE_PAREN_UNCLOSED = "括号未闭合";
+    public static final String NOTE_PAREN_EXTRA = "多余右括号";
+    public static final String NOTE_BOOK_UNCLOSED = "书名号未闭合";
+    public static final String NOTE_BOOK_EXTRA = "多余右书名号";
+    public static final String NOTE_ORDINAL_DUP = "序号重复";
+    public static final String PREFIX_ORDINAL_MISSING = "缺少序号";
+    public static final String PREFIX_ORDINAL_SKIP = "序号跳号，前项为";
+    public static final String NOTE_HIGH_REPEAT = "高频重复";
+
+    public static boolean isLogicNote(String exp) {
+        if (exp == null || exp.isEmpty()) return false;
+        return NOTE_DATE_INVALID.equals(exp)
+                || exp.startsWith(PREFIX_WEEKDAY_MISMATCH)
+                || NOTE_QUOTE_UNCLOSED.equals(exp)
+                || NOTE_QUOTE_EXTRA.equals(exp)
+                || NOTE_PAREN_UNCLOSED.equals(exp)
+                || NOTE_PAREN_EXTRA.equals(exp)
+                || NOTE_BOOK_UNCLOSED.equals(exp)
+                || NOTE_BOOK_EXTRA.equals(exp)
+                || NOTE_ORDINAL_DUP.equals(exp)
+                || exp.startsWith(PREFIX_ORDINAL_MISSING)
+                || exp.startsWith(PREFIX_ORDINAL_SKIP)
+                || NOTE_HIGH_REPEAT.equals(exp);
+    }
+
+    public static final class Advisory {
+        public final int start;
+        public final int end;
+        public final String candidate; // equals original when pure reminder; "" means delete
+        public final String note;
+
+        Advisory(int start, int end, String candidate, String note) {
+            this.start = start;
+            this.end = end;
+            this.candidate = candidate;
+            this.note = note;
+        }
+    }
+
+    private static final Pattern DATE_PATTERN = Pattern.compile(
+            "(?:(1\\d{3}|2\\d{3})\\s*年\\s*)?(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*([日号])");
+    private static final Pattern DATE_WEEKDAY_PATTERN = Pattern.compile(
+            "(19\\d{2}|20\\d{2}|2100)\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]\\s*[（(\\s，,]*((?:星期|周|礼拜)([一二三四五六日天]))");
+    private static final Pattern ORDINAL_A = Pattern.compile(
+            "^[ \\t\\u3000]*((?:二十|十[一二三四五六七八九]|[一二三四五六七八九十])、)");
+    private static final Pattern ORDINAL_B = Pattern.compile(
+            "^[ \\t\\u3000]*(（(?:二十|十[一二三四五六七八九]|[一二三四五六七八九十])）)");
+    private static final Pattern CHAPTER_RESET = Pattern.compile(
+            "^[ \\t\\u3000]*(?:#+\\s+|第[一二三四五六七八九十百千0-9]+[章节部篇卷])");
+
+    private static final String[] CN_NUMS = {
+            "", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+            "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"
+    };
+    private static final Map<String, Integer> CN_MAP = new HashMap<>();
+    static {
+        for (int i = 1; i < CN_NUMS.length; i++) CN_MAP.put(CN_NUMS[i], i);
+    }
+
+    private static final String[] REPEAT_TIC_WORDS = {
+            "非常", "特别", "十分", "极其", "极为", "格外", "异常", "相当", "颇为", "略微",
+            "稍微", "简直", "实在", "确实", "其实", "果然", "竟然", "居然", "毕竟", "终究",
+            "明明", "偏偏", "似乎", "仿佛", "好像", "好似", "宛如", "犹如", "显然", "明显",
+            "不禁", "不由得", "忍不住", "下意识", "莫名", "隐隐", "隐约", "暗自", "突然", "忽然",
+            "猛然", "骤然", "霎时", "瞬间", "顿时", "立刻", "立即", "连忙", "急忙", "赶忙",
+            "赶紧", "随即", "片刻", "良久", "半晌", "许久", "缓缓", "慢慢", "轻轻", "悄悄",
+            "默默", "静静", "微微", "淡淡", "嘴角", "勾起", "一抹", "冷笑", "轻笑", "苦笑",
+            "淡笑", "嗤笑", "挑眉", "皱眉", "蹙眉", "眸光", "眼底", "瞳孔", "神色", "脸色",
+            "面色", "幽幽", "意味深长", "若有所思", "不动声色", "面无表情", "深吸一口气", "叹了口气", "觉得", "感觉",
+            "感到", "显著", "深刻", "充分", "切实", "不断", "持续", "进一步", "日益", "愈发",
+            "越发", "越来越", "显而易见", "毫无疑问"
+    };
+
+    private TextLogicAuditor() {}
+
+    public static List<Advisory> analyze(String text) {
+        List<Advisory> hits = new ArrayList<>();
+        if (text == null || text.isEmpty()) return hits;
+
+        List<int[]> paraRanges = new ArrayList<>();
+        List<Boolean> inCodeList = new ArrayList<>();
+        boolean inCode = false;
+        int pos = 0, len = text.length();
+        while (pos <= len) {
+            int nl = text.indexOf('\n', pos);
+            int end = nl < 0 ? len : nl;
+            String line = text.substring(pos, end);
+            String trimmed = line.trim();
+            if (trimmed.startsWith("```")) {
+                inCode = !inCode;
+                paraRanges.add(new int[]{pos, end});
+                inCodeList.add(true);
+            } else {
+                paraRanges.add(new int[]{pos, end});
+                inCodeList.add(inCode);
+            }
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+
+        // 1 & 2. Dates and weekdays
+        for (int p = 0; p < paraRanges.size(); p++) {
+            if (inCodeList.get(p)) continue;
+            int pStart = paraRanges.get(p)[0], pEnd = paraRanges.get(p)[1];
+            if (pEnd <= pStart) continue;
+            String para = text.substring(pStart, pEnd);
+            checkDates(para, pStart, hits);
+            checkWeekdays(para, pStart, hits);
+        }
+
+        // 3. Paired Chinese punctuation per paragraph (skip multi-paragraph dialogue continuation)
+        for (int p = 0; p < paraRanges.size(); p++) {
+            if (inCodeList.get(p)) continue;
+            int pStart = paraRanges.get(p)[0], pEnd = paraRanges.get(p)[1];
+            if (pEnd <= pStart) continue;
+            String para = text.substring(pStart, pEnd);
+            boolean nextStartsWithQuote = false;
+            for (int q = p + 1; q < paraRanges.size(); q++) {
+                if (inCodeList.get(q)) break;
+                String nextPara = text.substring(paraRanges.get(q)[0], paraRanges.get(q)[1]).trim();
+                if (nextPara.isEmpty()) continue;
+                nextStartsWithQuote = nextPara.charAt(0) == '“';
+                break;
+            }
+            checkPairedPunctuation(para, pStart, nextStartsWithQuote, hits);
+        }
+
+        // 4. Line-start Chinese ordinals (一、 / （一）)
+        checkOrdinals(text, paraRanges, inCodeList, hits);
+
+        // 5. High-frequency repeated words (same-para >=3, 3-para window >=4, 2500-char window >=6)
+        checkHighFrequencyRepeats(text, paraRanges, inCodeList, hits);
+
+        if (hits.size() > 1) {
+            hits.sort(Comparator.comparingInt((Advisory a) -> a.start).thenComparingInt(a -> a.end));
+            List<Advisory> dedup = new ArrayList<>(hits.size());
+            int lastEnd = -1;
+            for (Advisory a : hits) {
+                if (a.start < lastEnd) continue;
+                dedup.add(a);
+                lastEnd = a.end;
+            }
+            return dedup;
+        }
+        return hits;
+    }
+
+    public static int apply(List<List<MainActivity.TextBlock>> allBlocks) {
+        if (allBlocks == null || allBlocks.isEmpty()) return 0;
+        StringBuilder full = new StringBuilder();
+        for (List<MainActivity.TextBlock> sentence : allBlocks) {
+            for (MainActivity.TextBlock b : sentence) full.append(b.current);
+        }
+        String text = full.toString();
+        List<Advisory> advisories = analyze(text);
+        if (advisories.isEmpty()) return 0;
+
+        int added = 0;
+        int cursor = 0;
+        int advIdx = 0;
+        for (int s = 0; s < allBlocks.size() && advIdx < advisories.size(); s++) {
+            List<MainActivity.TextBlock> sentence = allBlocks.get(s);
+            List<MainActivity.TextBlock> updated = null;
+            for (int bIdx = 0; bIdx < sentence.size(); bIdx++) {
+                MainActivity.TextBlock block = sentence.get(bIdx);
+                int bStart = cursor;
+                int bEnd = bStart + block.current.length();
+                cursor = bEnd;
+
+                while (advIdx < advisories.size() && advisories.get(advIdx).end <= bStart) advIdx++;
+                if (advIdx >= advisories.size() || advisories.get(advIdx).start >= bEnd) {
+                    if (updated != null) updated.add(block);
+                    continue;
+                }
+                if (block.type != 0 || block.isMutable) {
+                    while (advIdx < advisories.size() && advisories.get(advIdx).start < bEnd) advIdx++;
+                    if (updated != null) updated.add(block);
+                    continue;
+                }
+                int localPos = bStart;
+                while (advIdx < advisories.size() && advisories.get(advIdx).start < bEnd) {
+                    Advisory adv = advisories.get(advIdx);
+                    if (adv.start < localPos || adv.end > bEnd) {
+                        advIdx++;
+                        continue;
+                    }
+                    if (updated == null) {
+                        updated = new ArrayList<>(sentence.size() + 4);
+                        for (int k = 0; k < bIdx; k++) updated.add(sentence.get(k));
+                    }
+                    if (adv.start > localPos) {
+                        String pre = text.substring(localPos, adv.start);
+                        updated.add(new MainActivity.TextBlock(pre, pre, false, 1f, 0));
+                    }
+                    String orig = text.substring(adv.start, adv.end);
+                    MainActivity.TextBlock nb = new MainActivity.TextBlock(orig, orig, true, 1f, 6);
+                    nb.modelCorrected = adv.candidate != null ? adv.candidate : orig;
+                    nb.exp = adv.note;
+                    nb.restoreGroup = "logic:" + adv.note;
+                    updated.add(nb);
+                    added++;
+                    localPos = adv.end;
+                    advIdx++;
+                }
+                if (updated != null) {
+                    if (localPos == bStart) {
+                        updated.add(block);
+                    } else if (localPos < bEnd) {
+                        String tail = text.substring(localPos, bEnd);
+                        updated.add(new MainActivity.TextBlock(tail, tail, false, 1f, 0));
+                    }
+                }
+            }
+            if (updated != null) allBlocks.set(s, updated);
+        }
+        return added;
+    }
+
+    private static boolean hasLunarPrefix(String para, int matchStart) {
+        int from = Math.max(0, matchStart - 8);
+        String prefix = para.substring(from, matchStart);
+        return prefix.contains("农历") || prefix.contains("阴历") || prefix.contains("夏历")
+                || prefix.contains("旧历") || prefix.contains("腊月") || prefix.contains("正月")
+                || prefix.contains("闰");
+    }
+
+    private static boolean isLeapYear(int y) {
+        return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+    }
+
+    private static int maxDaysInMonth(int y, int m) {
+        if (m == 2) return isLeapYear(y) ? 29 : 28;
+        if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+        return 31;
+    }
+
+    // Sakamoto's algorithm: 0=Sun, 1=Mon, ..., 6=Sat
+    static int dayOfWeek(int y, int m, int d) {
+        int[] t = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+        if (m < 3) y -= 1;
+        return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
+    }
+
+    private static void checkDates(String para, int pStart, List<Advisory> hits) {
+        Matcher m = DATE_PATTERN.matcher(para);
+        while (m.find()) {
+            if (hasLunarPrefix(para, m.start())) continue;
+            String yStr = m.group(1);
+            int month = Integer.parseInt(m.group(2));
+            int day = Integer.parseInt(m.group(3));
+            String suffix = m.group(4);
+            if (month < 1 || month > 12 || day < 1 || day > 39) continue;
+            boolean invalid = false;
+            int maxDay;
+            if (yStr != null) {
+                int year = Integer.parseInt(yStr);
+                maxDay = maxDaysInMonth(year, month);
+                if (day > maxDay) invalid = true;
+            } else {
+                if (month == 2) {
+                    maxDay = 28;
+                    if (day >= 30) invalid = true;
+                } else if (month == 4 || month == 6 || month == 9 || month == 11) {
+                    maxDay = 30;
+                    if (day >= 31) invalid = true;
+                } else {
+                    maxDay = 31;
+                    if (day >= 32) invalid = true;
+                }
+            }
+            if (invalid) {
+                String candidate = (yStr != null ? yStr + "年" : "") + m.group(2) + "月" + maxDay + suffix;
+                hits.add(new Advisory(pStart + m.start(), pStart + m.end(), candidate, NOTE_DATE_INVALID));
+            }
+        }
+    }
+
+    private static void checkWeekdays(String para, int pStart, List<Advisory> hits) {
+        Matcher m = DATE_WEEKDAY_PATTERN.matcher(para);
+        while (m.find()) {
+            if (hasLunarPrefix(para, m.start())) continue;
+            int year = Integer.parseInt(m.group(1));
+            int month = Integer.parseInt(m.group(2));
+            int day = Integer.parseInt(m.group(3));
+            if (month < 1 || month > 12 || day < 1 || day > maxDaysInMonth(year, month)) continue;
+            String fullWeek = m.group(4);
+            char wkChar = m.group(5).charAt(0);
+            int written = weekdayCharToIndex(wkChar);
+            if (written < 0) continue;
+            int actual = dayOfWeek(year, month, day);
+            if (actual != written) {
+                String prefix = fullWeek.substring(0, fullWeek.length() - 1);
+                char actualChar = actual == 0 ? (wkChar == '天' ? '天' : '日') : "日一二三四五六".charAt(actual);
+                String candidate = prefix + actualChar;
+                hits.add(new Advisory(pStart + m.start(4), pStart + m.end(4), candidate,
+                        PREFIX_WEEKDAY_MISMATCH + candidate));
+            }
+        }
+    }
+
+    private static int weekdayCharToIndex(char c) {
+        switch (c) {
+            case '日': case '天': return 0;
+            case '一': return 1;
+            case '二': return 2;
+            case '三': return 3;
+            case '四': return 4;
+            case '五': return 5;
+            case '六': return 6;
+            default: return -1;
+        }
+    }
+
+    private static void checkPairedPunctuation(String para, int pStart, boolean nextStartsWithQuote, List<Advisory> hits) {
+        List<Integer> quoteStack = new ArrayList<>();
+        List<Integer> parenStack = new ArrayList<>();
+        List<Integer> bookStack = new ArrayList<>();
+        for (int i = 0; i < para.length(); i++) {
+            char c = para.charAt(i);
+            switch (c) {
+                case '“': quoteStack.add(i); break;
+                case '”':
+                    if (!quoteStack.isEmpty()) quoteStack.remove(quoteStack.size() - 1);
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_QUOTE_EXTRA));
+                    break;
+                case '（': parenStack.add(i); break;
+                case '）':
+                    if (!parenStack.isEmpty()) parenStack.remove(parenStack.size() - 1);
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PAREN_EXTRA));
+                    break;
+                case '《': bookStack.add(i); break;
+                case '》':
+                    if (!bookStack.isEmpty()) bookStack.remove(bookStack.size() - 1);
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_BOOK_EXTRA));
+                    break;
+                default: break;
+            }
+        }
+        if (!(quoteStack.size() == 1 && nextStartsWithQuote)) {
+            for (int idx : quoteStack) {
+                hits.add(new Advisory(pStart + idx, pStart + idx + 1, "“", NOTE_QUOTE_UNCLOSED));
+            }
+        }
+        for (int idx : parenStack) {
+            hits.add(new Advisory(pStart + idx, pStart + idx + 1, "（", NOTE_PAREN_UNCLOSED));
+        }
+        for (int idx : bookStack) {
+            hits.add(new Advisory(pStart + idx, pStart + idx + 1, "《", NOTE_BOOK_UNCLOSED));
+        }
+    }
+
+    private static void checkOrdinals(String text, List<int[]> paraRanges, List<Boolean> inCodeList, List<Advisory> hits) {
+        int prevA = 0, prevB = 0;
+        for (int p = 0; p < paraRanges.size(); p++) {
+            if (inCodeList.get(p)) continue;
+            int pStart = paraRanges.get(p)[0], pEnd = paraRanges.get(p)[1];
+            if (pEnd <= pStart) continue;
+            String para = text.substring(pStart, pEnd);
+            if (CHAPTER_RESET.matcher(para).find()) {
+                prevA = 0;
+                prevB = 0;
+                continue;
+            }
+            Matcher ma = ORDINAL_A.matcher(para);
+            if (ma.find()) {
+                String token = ma.group(1);
+                String numStr = token.substring(0, token.length() - 1);
+                Integer val = CN_MAP.get(numStr);
+                if (val != null) {
+                    prevB = 0;
+                    if (val == 1) {
+                        prevA = 1;
+                    } else if (prevA > 0) {
+                        if (val == prevA) {
+                            String cand = prevA + 1 < CN_NUMS.length ? CN_NUMS[prevA + 1] + "、" : token;
+                            hits.add(new Advisory(pStart + ma.start(1), pStart + ma.end(1), cand, NOTE_ORDINAL_DUP));
+                        } else if (val == prevA + 2 && prevA + 1 < CN_NUMS.length) {
+                            String missing = CN_NUMS[prevA + 1] + "、";
+                            hits.add(new Advisory(pStart + ma.start(1), pStart + ma.end(1), missing,
+                                    PREFIX_ORDINAL_MISSING + missing));
+                            prevA = val;
+                        } else if (val > prevA + 2 && val <= prevA + 5) {
+                            String prevTok = CN_NUMS[prevA] + "、";
+                            hits.add(new Advisory(pStart + ma.start(1), pStart + ma.end(1), token,
+                                    PREFIX_ORDINAL_SKIP + prevTok));
+                            prevA = val;
+                        } else if (val == prevA + 1) {
+                            prevA = val;
+                        }
+                    } else if (val == 2) {
+                        prevA = 2;
+                    }
+                }
+                continue;
+            }
+            Matcher mb = ORDINAL_B.matcher(para);
+            if (mb.find()) {
+                String token = mb.group(1);
+                String numStr = token.substring(1, token.length() - 1);
+                Integer val = CN_MAP.get(numStr);
+                if (val != null) {
+                    if (val == 1) {
+                        prevB = 1;
+                    } else if (prevB > 0) {
+                        if (val == prevB) {
+                            String cand = prevB + 1 < CN_NUMS.length ? "（" + CN_NUMS[prevB + 1] + "）" : token;
+                            hits.add(new Advisory(pStart + mb.start(1), pStart + mb.end(1), cand, NOTE_ORDINAL_DUP));
+                        } else if (val == prevB + 2 && prevB + 1 < CN_NUMS.length) {
+                            String missing = "（" + CN_NUMS[prevB + 1] + "）";
+                            hits.add(new Advisory(pStart + mb.start(1), pStart + mb.end(1), missing,
+                                    PREFIX_ORDINAL_MISSING + missing));
+                            prevB = val;
+                        } else if (val > prevB + 2 && val <= prevB + 5) {
+                            String prevTok = "（" + CN_NUMS[prevB] + "）";
+                            hits.add(new Advisory(pStart + mb.start(1), pStart + mb.end(1), token,
+                                    PREFIX_ORDINAL_SKIP + prevTok));
+                            prevB = val;
+                        } else if (val == prevB + 1) {
+                            prevB = val;
+                        }
+                    } else if (val == 2) {
+                        prevB = 2;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 高频重复词两档检测（仅针对常见写作口癖/用词匮乏词表，自动合并连续刻意叠用如“非常非常非常”）：
+     * 1. 同段非连续出现 >= 3 次
+     * 2. 连续五段以内累积非连续出现 >= 4 次
+     */
+    private static void checkHighFrequencyRepeats(String text, List<int[]> paraRanges, List<Boolean> inCodeList, List<Advisory> hits) {
+        Map<String, List<int[]>> wordClusters = new LinkedHashMap<>();
+        int logicalPara = 0;
+
+        for (int p = 0; p < paraRanges.size(); p++) {
+            if (inCodeList.get(p)) continue;
+            int pStart = paraRanges.get(p)[0], pEnd = paraRanges.get(p)[1];
+            if (pEnd <= pStart) continue;
+            String para = text.substring(pStart, pEnd);
+            String trimmed = para.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("|") || trimmed.startsWith("#")) continue;
+
+            int paraIdx = logicalPara++;
+            for (String word : REPEAT_TIC_WORDS) {
+                int wLen = word.length();
+                int idx = para.indexOf(word);
+                if (idx < 0) continue;
+                List<Integer> local = new ArrayList<>();
+                while (idx >= 0) {
+                    local.add(idx);
+                    idx = para.indexOf(word, idx + wLen);
+                }
+                List<int[]> clusters = wordClusters.get(word);
+                if (clusters == null) {
+                    clusters = new ArrayList<>();
+                    wordClusters.put(word, clusters);
+                }
+                clusters.add(new int[]{pStart + local.get(0), paraIdx, wLen});
+                for (int k = 1; k < local.size(); k++) {
+                    // Collapse consecutive/intentional repetitions (e.g., 非常非常非常, 慢慢慢慢, 非常、非常)
+                    if (local.get(k) - local.get(k - 1) > wLen + 1) {
+                        clusters.add(new int[]{pStart + local.get(k), paraIdx, wLen});
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<String, List<int[]>> e : wordClusters.entrySet()) {
+            List<int[]> list = e.getValue();
+            if (list.size() < 3) continue;
+            int lastFlaggedPara = -1;
+            for (int i = 0; i < list.size(); i++) {
+                int off = list.get(i)[0];
+                int pIdx = list.get(i)[1];
+                int wLen = list.get(i)[2];
+                int samePara = 0;
+                for (int j = i; j >= 0 && list.get(j)[1] == pIdx; j--) samePara++;
+                int fivePara = 0;
+                for (int j = i; j >= 0 && pIdx - list.get(j)[1] <= 4; j--) fivePara++;
+
+                if (samePara >= 3 || fivePara >= 4) {
+                    if (pIdx == lastFlaggedPara) continue;
+                    String tok = text.substring(off, off + wLen);
+                    hits.add(new Advisory(off, off + wLen, tok, NOTE_HIGH_REPEAT));
+                    lastFlaggedPara = pIdx;
+                }
+            }
+        }
+    }
+}
+DEDEDE_SOURCE_EOF
 cat > "app/src/main/java/com/app/dedede/CorrectionCore.java" <<'DEDEDE_SOURCE_EOF'
 package com.app.dedede;
 import java.util.ArrayList;
@@ -2625,6 +3147,9 @@ public final class CorrectionCore {
             }
         }
         if (listener != null && listener.isCancelled()) return null;
+        int logicAdvisories = TextLogicAuditor.apply(allBlocks);
+        errorCount += logicAdvisories;
+        pendingTypos += logicAdvisories;
         long elapsed = priorElapsed + (android.os.SystemClock.elapsedRealtime() - startTime);
         // Keep the completed checkpoint as an independent engine-only snapshot.
         // The UI may change, accept or reject returned blocks after this call.
@@ -4314,7 +4839,7 @@ public class FloatingService extends Service {
         String elapsed = String.format(Locale.getDefault(), "%.2f", result.elapsedMs / 1000.0);
         int corrected = result.errorCount - result.pendingTypos;
         String summary = result.errorCount == 0 ? "未发现错误" : "共更正 " + corrected + " 处错误";
-        if (result.pendingTypos > 0) summary += "，另有 " + result.pendingTypos + " 处疑似错别字";
+        if (result.pendingTypos > 0) summary += "，另有 " + result.pendingTypos + " 处待确认";
         showStatus(summary + "，耗时 " + elapsed + " 秒", true);
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("Corrected", result.cleanText));
@@ -8726,6 +9251,7 @@ public class MainActivity extends AppCompatActivity {
     private int saveFormat;
     private String displayedResultInput, screenStateToken;
     private String pendingSaveText = "", lastSavedHistoryFileId, editingTypoKey, originalEditorText = "", originalInputEditorText = "";
+    private List<List<TextBlock>> pendingTrackedBlocks = null;
     private SpannableStringBuilder lastEditorSpannable;
     private final Stack<EditorState> editorUndoStack = new Stack<>(), editorRedoStack = new Stack<>();
     private final Stack<InputEdit> inputUndoStack = new Stack<>(), inputRedoStack = new Stack<>();
@@ -11201,7 +11727,7 @@ public class MainActivity extends AppCompatActivity {
         if (!fromEditor && raw.isEmpty()) return;
         if (fromEditor && (overrideText == null || overrideText.isEmpty())) { AppToast.show(this, "文本为空", Toast.LENGTH_SHORT); return; }
         boolean editorModified = fromEditor && expandedEditText != null && !expandedEditText.getText().toString().equals(originalEditorText);
-        String[] options = {"TXT 纯文本", "MD 文档", "PDF 文档", "DOCX 文档", "JPG 图片", "PNG 图片"};
+        String[] options = {"TXT 纯文本", "MD 文档", "PDF 文档", "DOCX 文档", "DOCX 修订版 (含痕迹)", "JPG 图片", "PNG 图片"};
         new AlertDialog.Builder(this).setTitle("选择保存格式").setItems(options, (dialog, which) -> {
             saveFormat = which;
             String text = fromEditor ? overrideText : (isManuallyEditedOut ? extractCleanTextFromSpanned((Spanned) outputText.document()) : getCleanTextStatic());
@@ -11209,8 +11735,10 @@ public class MainActivity extends AppCompatActivity {
             if (text.isEmpty()) { text = raw; AppToast.show(this, "未开始纠错，将保存原始文本为" + options[which].split(" ")[0] + "格式", Toast.LENGTH_LONG); }
             else if (isManuallyEditedOut || editorModified || hasReviewEdits()) corrected = true;
             else outer: for (List<TextBlock> sentence : allSentencesBlocks) for (TextBlock block : sentence) if (block.isMutable && !block.current.equals(block.original)) { corrected = true; break outer; }
-            pendingSaveText = text; Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); String name = corrected ? "纠错结果" : "原始文本";
-            if (which == 0) { intent.setType("text/plain"); intent.putExtra(Intent.EXTRA_TITLE, name + ".txt"); } else if (which == 1) { intent.setType("text/markdown"); intent.putExtra(Intent.EXTRA_TITLE, name + ".md"); } else if (which == 2) { intent.setType("application/pdf"); intent.putExtra(Intent.EXTRA_TITLE, name + ".pdf"); } else if (which == 3) { intent.setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"); intent.putExtra(Intent.EXTRA_TITLE, name + ".docx"); } else if (which == 4) { intent.setType("image/jpeg"); intent.putExtra(Intent.EXTRA_TITLE, name + ".jpg"); } else { intent.setType("image/png"); intent.putExtra(Intent.EXTRA_TITLE, name + ".png"); }
+            pendingSaveText = text;
+            pendingTrackedBlocks = (which == 4 && !fromEditor && !isManuallyEditedOut && !allSentencesBlocks.isEmpty()) ? copyReviewRows(allSentencesBlocks) : null;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); String name = corrected ? "纠错结果" : "原始文本";
+            if (which == 0) { intent.setType("text/plain"); intent.putExtra(Intent.EXTRA_TITLE, name + ".txt"); } else if (which == 1) { intent.setType("text/markdown"); intent.putExtra(Intent.EXTRA_TITLE, name + ".md"); } else if (which == 2) { intent.setType("application/pdf"); intent.putExtra(Intent.EXTRA_TITLE, name + ".pdf"); } else if (which == 3) { intent.setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"); intent.putExtra(Intent.EXTRA_TITLE, name + ".docx"); } else if (which == 4) { intent.setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"); intent.putExtra(Intent.EXTRA_TITLE, (corrected ? "纠错结果_修订版" : "原始文本") + ".docx"); } else if (which == 5) { intent.setType("image/jpeg"); intent.putExtra(Intent.EXTRA_TITLE, name + ".jpg"); } else { intent.setType("image/png"); intent.putExtra(Intent.EXTRA_TITLE, name + ".png"); }
             try { startActivityForResult(intent, 101); } catch (Exception exception) { AppToast.show(this, "调起失败: " + exception.getMessage(), Toast.LENGTH_SHORT); }
         }).show();
     }
@@ -11764,7 +12292,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void saveSelectedDocument(android.net.Uri uri) {
-        final int format = saveFormat; final String text = pendingSaveText;
+        final int format = saveFormat; final String text = pendingSaveText; final List<List<TextBlock>> tracked = pendingTrackedBlocks;
         AppExecutors.IO.execute(() -> {
             boolean success = false; String errorMessage = null;
             try (OutputStream output = getContentResolver().openOutputStream(uri)) {
@@ -11772,7 +12300,8 @@ public class MainActivity extends AppCompatActivity {
                 if (format == 0 || format == 1) output.write(text.getBytes(StandardCharsets.UTF_8));
                 else if (format == 2) writePdf(output, text);
                 else if (format == 3) writeDocx(output, text);
-                else writeImage(output, text, format == 4);
+                else if (format == 4) { if (tracked != null) writeTrackedDocx(output, tracked); else writeDocx(output, text); }
+                else writeImage(output, text, format == 5);
                 success = true;
             } catch (IllegalArgumentException exception) {
                 errorMessage = exception.getMessage();
@@ -11805,6 +12334,61 @@ public class MainActivity extends AppCompatActivity {
             zip.putNextEntry(new java.util.zip.ZipEntry("[Content_Types].xml")); zip.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>".getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
             zip.putNextEntry(new java.util.zip.ZipEntry("_rels/.rels")); zip.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>".getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
             zip.putNextEntry(new java.util.zip.ZipEntry("word/document.xml")); String safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); StringBuilder xml = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"); for (String paragraph : safe.split("\n", -1)) xml.append("<w:p><w:r><w:t xml:space=\"preserve\">").append(paragraph).append("</w:t></w:r></w:p>"); xml.append("</w:body></w:document>"); zip.write(xml.toString().getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+        }
+    }
+
+    private static String escapeXmlText(String value) {
+        if (value == null || value.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '&') sb.append("&amp;");
+            else if (c == '<') sb.append("&lt;");
+            else if (c == '>') sb.append("&gt;");
+            else if (c == 0x09 || c == 0x0A || c == 0x0D || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD)) sb.append(c);
+            else if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) { sb.append(c); sb.append(value.charAt(++i)); }
+        }
+        return sb.toString();
+    }
+
+    private void writeTrackedDocx(OutputStream output, List<List<TextBlock>> sentences) throws Exception {
+        java.text.SimpleDateFormat iso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US);
+        iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String revDate = iso.format(new java.util.Date());
+        int revId = 1;
+        StringBuilder xml = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p>");
+        for (List<TextBlock> sentence : sentences) {
+            for (TextBlock block : sentence) {
+                boolean modified = block.isMutable && !block.current.equals(block.original);
+                if (!modified) {
+                    String[] parts = block.current.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+                    for (int p = 0; p < parts.length; p++) {
+                        if (p > 0) xml.append("</w:p><w:p>");
+                        if (!parts[p].isEmpty()) xml.append("<w:r><w:t xml:space=\"preserve\">").append(escapeXmlText(parts[p])).append("</w:t></w:r>");
+                    }
+                } else {
+                    if (!block.original.isEmpty()) {
+                        String[] delParts = block.original.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+                        for (int p = 0; p < delParts.length; p++) {
+                            if (p > 0) xml.append("</w:p><w:p>");
+                            if (!delParts[p].isEmpty()) xml.append("<w:del w:id=\"").append(revId++).append("\" w:author=\"文本纠错\" w:date=\"").append(revDate).append("\"><w:r><w:delText xml:space=\"preserve\">").append(escapeXmlText(delParts[p])).append("</w:delText></w:r></w:del>");
+                        }
+                    }
+                    if (!block.current.isEmpty()) {
+                        String[] insParts = block.current.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+                        for (int p = 0; p < insParts.length; p++) {
+                            if (p > 0) xml.append("</w:p><w:p>");
+                            if (!insParts[p].isEmpty()) xml.append("<w:ins w:id=\"").append(revId++).append("\" w:author=\"文本纠错\" w:date=\"").append(revDate).append("\"><w:r><w:t xml:space=\"preserve\">").append(escapeXmlText(insParts[p])).append("</w:t></w:r></w:ins>");
+                        }
+                    }
+                }
+            }
+        }
+        xml.append("</w:p></w:body></w:document>");
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(output)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("[Content_Types].xml")); zip.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>".getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry("_rels/.rels")); zip.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>".getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry("word/document.xml")); zip.write(xml.toString().getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
         }
     }
 
@@ -12082,26 +12666,86 @@ public class MainActivity extends AppCompatActivity {
         return builder.setAdapter(adapter,listener).create();
     }
 
+    private void quickRestoreAndWhitelist(TextBlock block, String word) {
+        block.current = block.original;
+        block.userModified = true;
+        block.reviewed = true;
+        try {
+            JSONObject object = new JSONObject(sp.getString("custom_typos", "{}"));
+            object.put(word, word);
+            sp.edit().putString("custom_typos", object.toString()).apply();
+            reloadTypoMapAsync(this);
+            renderCustomTyposUI();
+        } catch (Exception ignored) {}
+        renderAfterReview(block);
+        saveReviewedResult();
+        AppToast.show(this, "已还原并将「" + word + "」加入白名单", Toast.LENGTH_SHORT);
+    }
+
     private void showEditDialog(TextBlock block) {
         if(!canReviewCurrent()||!containsReviewBlock(block))return;
         if (isManuallyEditedOut) { AppToast.show(this, "文本已手动编辑，无法使用还原。请长按进入编辑模式修改。", Toast.LENGTH_LONG); return; }
         if(outputReturnTop!=null)outputReturnTop.selectBlock(block);
         boolean model = block.type == 1;
+        boolean logicAdvisory = TextLogicAuditor.isLogicNote(block.exp);
         boolean suspectedTypo = TermMatcher.SUSPECTED_TYPO.equals(block.exp);
-        boolean canAdoptSuspected = suspectedTypo && !block.current.equals(block.modelCorrected);
+        boolean canAdoptAdvisory = (suspectedTypo || logicAdvisory) && block.modelCorrected != null && !block.current.equals(block.modelCorrected);
         String[] choices = model
                 ? ("做作".contains(block.original) ? new String[]{"做","作"} : new String[]{"的","地","得"})
-                : (canAdoptSuspected ? new String[]{"采用修改 (" + block.modelCorrected + ")"} : new String[0]);
-        String[] options = Arrays.copyOf(choices, choices.length + 4);
-        int restore = choices.length, restoreAll = restore + 1, custom = restore + 2, whitelist = restore + 3;
-        options[custom] = "手动修改";
+                : (canAdoptAdvisory ? new String[]{block.modelCorrected.isEmpty() ? "采用修改 (删除多余标点)" : "采用修改 (" + block.modelCorrected + ")"} : new String[0]);
         final boolean[] typing={false};
+        if (logicAdvisory) {
+            List<String> optList = new ArrayList<>();
+            for (String ch : choices) optList.add(ch);
+            int dismissIdx = optList.size(); optList.add("忽略此提示");
+            int customIdx = optList.size(); optList.add("手动修改");
+            String[] options = optList.toArray(new String[0]);
+            AlertDialog editDialog = buildEditChoiceDialog(block, options, -1, (d, which) -> {
+                if(!canReviewCurrent()||!containsReviewBlock(block))return;
+                if (which == customIdx) { typing[0] = true; showReviewTypingDialog(block); return; }
+                if (which == dismissIdx) {
+                    block.current = block.original;
+                    block.userModified = true;
+                    block.reviewed = true;
+                } else {
+                    block.current = block.modelCorrected;
+                    block.userModified = false;
+                    block.reviewed = true;
+                }
+                renderAfterReview(block);
+                saveReviewedResult();
+            });
+            editDialog.setOnDismissListener(d->{
+                if(typing[0])return;
+                if(outputReturnTop!=null) {
+                    outputReturnTop.revisionDialogOpen=false;
+                    outputReturnTop.group.post(()->{
+                    if(!isFinishing()&&!isDestroyed()&&!drawerLayout.isDrawerVisible(GravityCompat.END)
+                            &&!expandedEditorOverlay.isShown()&&!inputEditorOverlay.isShown()) outputReturnTop.show(true);
+                    });
+                }
+            });
+            editDialog.show();
+            return;
+        }
+        String quickWl = block.whitelistSource != null && !block.whitelistSource.isEmpty() ? block.whitelistSource : block.original;
+        if (quickWl != null) quickWl = quickWl.trim();
+        final String quickWlFinal = quickWl;
+        boolean hasQuickWl = quickWlFinal != null && quickWlFinal.length() >= 2;
+        int extra = hasQuickWl ? 5 : 4;
+        String[] options = Arrays.copyOf(choices, choices.length + extra);
+        int restore = choices.length, restoreAll = restore + 1, quickWhitelist = hasQuickWl ? restore + 2 : -1;
+        int custom = hasQuickWl ? restore + 3 : restore + 2;
+        int whitelist = hasQuickWl ? restore + 4 : restore + 3;
+        options[custom] = "手动修改";
         options[restore] = (model ? "还原为原字 (" : "还原 (") + block.original + ")";
         options[restoreAll] = "还原此类全部修改（" + countMatchingCorrections(allSentencesBlocks, block) + "处）";
+        if (hasQuickWl) options[quickWhitelist] = "还原并加入白名单 (" + quickWlFinal + ")";
         options[whitelist] = "错改？点击这里加入白名单";
         AlertDialog editDialog=buildEditChoiceDialog(block, options, whitelist, (d, which) -> {
             if(!canReviewCurrent()||!containsReviewBlock(block))return;
             if (which == whitelist) { jumpToWhitelistFromCorrection(block); return; }
+            if (hasQuickWl && which == quickWhitelist) { quickRestoreAndWhitelist(block, quickWlFinal); return; }
             if(which==custom){typing[0]=true;showReviewTypingDialog(block);return;}
             if (which == restoreAll) {
                 restoreMatchingCorrections(allSentencesBlocks, block);
@@ -12282,7 +12926,7 @@ public class MainActivity extends AppCompatActivity {
             if(active){
                 if(block.reviewNumber<=0)block.reviewNumber=++maxReviewNumber;
                 currentErrors++;
-                if (TermMatcher.SUSPECTED_TYPO.equals(block.exp) && block.current.equals(block.original)) pendingTypos++;
+                if ((TermMatcher.SUSPECTED_TYPO.equals(block.exp) || TextLogicAuditor.isLogicNote(block.exp)) && block.current.equals(block.original)) pendingTypos++;
             }
             if(block.reviewed||(block.reviewNumber>0&&block.userModified&&block.current.equals(block.original)))reviewedCount++;
         }
@@ -12313,7 +12957,7 @@ public class MainActivity extends AppCompatActivity {
         if (currentErrors == 0 && !mainInterrupted) {
             String header = (reviewedCount>0 ? "校对完成，已确认或还原 " + reviewedCount + " 处。" : hasReviewEdits() ? "校对完成。" : "未发现错误。") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF4CAF50), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         } else {
-            String header = (reviewedCount>0 ? "待确认 " : (mainInterrupted ? "已更正 " : "共更正 ")) + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处疑似错别字。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            String header = (reviewedCount>0 ? "待确认 " : (mainInterrupted ? "已更正 " : "共更正 ")) + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处待确认。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             lastRenderedErrorsStart = main.length();
             for (List<TextBlock> sentence : allSentencesBlocks) {
                 for (List<TextBlock> group : buildErrorGroups(sentence)) {
@@ -12471,7 +13115,7 @@ public class MainActivity extends AppCompatActivity {
     private static boolean showCorrectionNote(TextBlock block) {
         if (block.type != 6 || block.exp == null || block.exp.isEmpty()) return false;
         if ("一位序数".equals(block.exp)) return false;
-        if (TermMatcher.SUSPECTED_TYPO.equals(block.exp)) return block.current.equals(block.original);
+        if (TermMatcher.SUSPECTED_TYPO.equals(block.exp) || TextLogicAuditor.isLogicNote(block.exp)) return block.current.equals(block.original);
         return !block.exp.startsWith("术语") && !block.exp.equals("正文实体一致性")
                 && !block.exp.equals("中英文标点混用") && !block.exp.equals("标点多余");
     }
