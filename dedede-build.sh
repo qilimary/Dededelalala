@@ -6677,6 +6677,14 @@ public class MainActivity extends AppCompatActivity {
             addProtectedTargetPattern("(?:闰月|[春夏秋冬]天|早上|晚上|夜里|凌晨)生(的)(?=[，,。！？!?；;]|$)");
             addProtectedTargetPattern("(?:^|[，,。！？!?；;：:“”\\s]|还|竟然|居然|确实|原来|果然|难道|如果|要是|假如|好像|似乎|就|才|也)真(的)(?=变了|变得|变成|发生了|出现了|存在)");
             addProtectedTargetPattern("(?:没有|没|不如|比不上)[\\u3400-\\u9fff]{1,6}(?:府上|家里|家中|屋里|那边|这里|那里|这边)(的)(?=[大小高低长短多少厚薄宽窄深浅轻重](?:[，,。！？!?；;]|$))");
+            addProtectedTargetPattern("长(得)(?=[\\u4e00-\\u9fff]{1,3}的)");
+            addProtectedTargetPattern("长得[\\u4e00-\\u9fff]{1,3}(的)");
+            addProtectedTargetPattern("不分[\\u4e00-\\u9fff]{2,4}(地)");
+            addProtectedTargetPattern("[\\u4e00-\\u9fff]{2,4}(的)(?=已经|正在|即将|注意安全|系好安全带)");
+            addProtectedTargetPattern("说(的)(?=有道理|没错|有理|很对|都对|挺对|在理|太对了|不对|有意思)");
+            addProtectedTargetPattern("(?:今天|明天|后天|今晚|明早|早上|晚上|周末|下周|这周|大家|咱们|我们|你们|他们|自己)(得)(?=早起|早点|加班|熬夜|出门|出发|开会|上班|上课|考试|齐心协力|抓紧|赶紧|赶快|好好|先|去|走|回|赶|交|写|改|办|做|忙|等)");
+            addProtectedTargetPattern("(?:衣服|外套|大衣|毛衣|羽绒服|西装|衬衫|裤子|裙子|鞋子)(得)(?=干洗|手洗|水洗|机洗|熨|烫|换|洗|补|改)");
+            addProtectedTargetPattern("拿[\\u4e00-\\u9fff]{1,8}(做)(?=赌注|抵押|参考|示范|挡箭牌|实验|筹码|幌子|借口|铺垫|标准|依据)");
             // Standalone class labels in evaluation tables are literal characters, not grammar particles.
             addProtectedTargetPattern("(?:^|[\\n\\r])[ \t]*([的地得做作])(?=[ \t]+(?i:F1(?:-score)?|F0\\.5|F2|precision|recall|accuracy|support|P/R/F1)(?![A-Za-z0-9_]))");
             // Prevent HCAM from changing 期待地搓手手 into 期待的搓手手.
