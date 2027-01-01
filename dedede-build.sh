@@ -137,7 +137,7 @@ cat > "app/src/main/AndroidManifest.xml" <<'DEDEDE_SOURCE_EOF'
         </receiver>
         <activity android:name=".FilePickerActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity="${applicationId}.filepicker" android:excludeFromRecents="true"/>
         <activity android:name=".SymbolCleanActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity="${applicationId}.symbolclean" android:excludeFromRecents="true"/>
-        <activity android:name=".ProcessTextActivity" android:label="纠错 Pro" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true">
+        <activity android:name=".ProcessTextActivity" android:label="文本纠错" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.PROCESS_TEXT"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -220,7 +220,7 @@ public final class ProcessTextActivity extends Activity {
         final float tDe = thValues[0], tDi = thValues[1], tDe3 = thValues[2], tZuo = thValues[3], tZuo4 = thValues[4];
         if (!fast) MainActivity.noteProCorrectionStart(this);
 
-        AppToast.show(this, "纠错 Pro：正在检查选中文本……", Toast.LENGTH_SHORT);
+        AppToast.show(this, "正在检查选中文本……", Toast.LENGTH_SHORT);
 
         AppExecutors.INFERENCE.execute(() -> {
             boolean proAcquired = false;
@@ -235,6 +235,11 @@ public final class ProcessTextActivity extends Activity {
                     @Override public void onProgress(int current, int total, List<List<MainActivity.TextBlock>> completed, int errors, long elapsed) {}
                     @Override public void onError(String message, boolean minimumDisplay) {}
                 });
+                if (result != null && result.cleanText != null && !result.cleanText.equals(text)) {
+                    String historyId = String.valueOf(System.currentTimeMillis());
+                    HistoryStore.save(getApplicationContext(), sp, text, historyId, null);
+                    HistoryStore.saveBlocks(getApplicationContext(), historyId, result.blocks, result.elapsedMs);
+                }
                 AppExecutors.MAIN.post(() -> {
                     if (cancelled || isFinishing() || isDestroyed()) return;
                     if (result != null && result.cleanText != null && !result.cleanText.equals(text)) {
@@ -244,7 +249,7 @@ public final class ProcessTextActivity extends Activity {
                         AppToast.show(this, "已修正 " + result.errorCount + " 处", Toast.LENGTH_SHORT);
                     } else {
                         setResult(RESULT_CANCELED);
-                        AppToast.show(this, "纠错 Pro：未发现需要修改的错误", Toast.LENGTH_SHORT);
+                        AppToast.show(this, "未发现需要修改的错误", Toast.LENGTH_SHORT);
                     }
                     finish();
                 });
