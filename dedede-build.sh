@@ -12992,7 +12992,7 @@ public class MainActivity extends AppCompatActivity {
         if (currentErrors == 0 && !mainInterrupted) {
             String header = (reviewedCount>0 ? "校对完成，已确认或还原 " + reviewedCount + " 处。" : hasReviewEdits() ? "校对完成。" : "未发现错误。") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF4CAF50), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         } else {
-            String header = (reviewedCount>0 ? "待确认 " : (mainInterrupted ? "已更正 " : "共更正 ")) + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处待确认。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            String header = (mainInterrupted ? "已更正 " : "共更正 ") + (currentErrors - pendingTypos) + " 处错误。" + (pendingTypos > 0 ? " 另有 " + pendingTypos + " 处待确认。" : "") + (elapsedText.isEmpty() ? "" : " " + elapsedText) + (reviewedCount>0 ? " 已确认或还原 " + reviewedCount + " 处。" : "") + (showJumpHintForCurrentResult ? "\n（点击序号可快速跳转）" : "") + "\n\n"; int start = main.length(); main.append(header); main.setSpan(new ForegroundColorSpan(0xFF757575), start, main.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             lastRenderedErrorsStart = main.length();
             for (List<TextBlock> sentence : allSentencesBlocks) {
                 for (List<TextBlock> group : buildErrorGroups(sentence)) {
