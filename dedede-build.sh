@@ -2212,7 +2212,7 @@ import java.util.regex.Pattern;
  */
 public final class TextLogicAuditor {
     public static final String NOTE_DATE_INVALID = "该月无此日期";
-    public static final String PREFIX_WEEKDAY_MISMATCH = "星期不符，实为";
+    public static final String PREFIX_WEEKDAY_MISMATCH = "日期与星期不符，实为";
     public static final String NOTE_QUOTE_UNCLOSED = "引号未闭合";
     public static final String NOTE_QUOTE_EXTRA = "多余右引号";
     public static final String NOTE_PAREN_UNCLOSED = "括号未闭合";
@@ -2245,12 +2245,18 @@ public final class TextLogicAuditor {
         public final int end;
         public final String candidate; // equals original when pure reminder; "" means delete
         public final String note;
+        public final boolean autoCorrect;
 
         Advisory(int start, int end, String candidate, String note) {
+            this(start, end, candidate, note, false);
+        }
+
+        Advisory(int start, int end, String candidate, String note, boolean autoCorrect) {
             this.start = start;
             this.end = end;
             this.candidate = candidate;
             this.note = note;
+            this.autoCorrect = autoCorrect;
         }
     }
 
@@ -2410,7 +2416,8 @@ public final class TextLogicAuditor {
                         updated.add(new MainActivity.TextBlock(pre, pre, false, 1f, 0));
                     }
                     String orig = text.substring(adv.start, adv.end);
-                    MainActivity.TextBlock nb = new MainActivity.TextBlock(orig, orig, true, 1f, 6);
+                    String target = adv.autoCorrect && adv.candidate != null ? adv.candidate : orig;
+                    MainActivity.TextBlock nb = new MainActivity.TextBlock(orig, target, true, 1f, 6);
                     nb.modelCorrected = adv.candidate != null ? adv.candidate : orig;
                     nb.exp = adv.note;
                     nb.restoreGroup = "logic:" + adv.note;
@@ -2431,6 +2438,20 @@ public final class TextLogicAuditor {
             if (updated != null) allBlocks.set(s, updated);
         }
         return added;
+    }
+
+    public static int[] applyWithCleanText(List<List<MainActivity.TextBlock>> allBlocks, StringBuilder fullCleanText) {
+        int added = apply(allBlocks);
+        if (added == 0) return new int[]{0, 0};
+        int pending = 0;
+        if (fullCleanText != null) fullCleanText.setLength(0);
+        for (List<MainActivity.TextBlock> sentence : allBlocks) {
+            for (MainActivity.TextBlock b : sentence) {
+                if (fullCleanText != null) fullCleanText.append(b.current);
+                if (isLogicNote(b.exp) && b.current.equals(b.original)) pending++;
+            }
+        }
+        return new int[]{added, pending};
     }
 
     private static boolean hasLunarPrefix(String para, int matchStart) {
@@ -2510,7 +2531,7 @@ public final class TextLogicAuditor {
                 char actualChar = actual == 0 ? (wkChar == '天' ? '天' : '日') : "日一二三四五六".charAt(actual);
                 String candidate = prefix + actualChar;
                 hits.add(new Advisory(pStart + m.start(4), pStart + m.end(4), candidate,
-                        PREFIX_WEEKDAY_MISMATCH + candidate));
+                        PREFIX_WEEKDAY_MISMATCH + candidate, true));
             }
         }
     }
@@ -3147,9 +3168,9 @@ public final class CorrectionCore {
             }
         }
         if (listener != null && listener.isCancelled()) return null;
-        int logicAdvisories = TextLogicAuditor.apply(allBlocks);
-        errorCount += logicAdvisories;
-        pendingTypos += logicAdvisories;
+        int[] logicCounts = TextLogicAuditor.applyWithCleanText(allBlocks, fullCleanText);
+        errorCount += logicCounts[0];
+        pendingTypos += logicCounts[1];
         long elapsed = priorElapsed + (android.os.SystemClock.elapsedRealtime() - startTime);
         // Keep the completed checkpoint as an independent engine-only snapshot.
         // The UI may change, accept or reject returned blocks after this call.
@@ -12697,7 +12718,8 @@ public class MainActivity extends AppCompatActivity {
         if (logicAdvisory) {
             List<String> optList = new ArrayList<>();
             for (String ch : choices) optList.add(ch);
-            int dismissIdx = optList.size(); optList.add("忽略此提示");
+            boolean autoApplied = !block.current.equals(block.original);
+            int dismissIdx = optList.size(); optList.add(autoApplied ? "还原 (" + block.original + ")" : "忽略此提示");
             int customIdx = optList.size(); optList.add("手动修改");
             String[] options = optList.toArray(new String[0]);
             AlertDialog editDialog = buildEditChoiceDialog(block, options, -1, (d, which) -> {
@@ -13115,7 +13137,8 @@ public class MainActivity extends AppCompatActivity {
     private static boolean showCorrectionNote(TextBlock block) {
         if (block.type != 6 || block.exp == null || block.exp.isEmpty()) return false;
         if ("一位序数".equals(block.exp)) return false;
-        if (TermMatcher.SUSPECTED_TYPO.equals(block.exp) || TextLogicAuditor.isLogicNote(block.exp)) return block.current.equals(block.original);
+        if (TermMatcher.SUSPECTED_TYPO.equals(block.exp)) return block.current.equals(block.original);
+        if (TextLogicAuditor.isLogicNote(block.exp)) return true;
         return !block.exp.startsWith("术语") && !block.exp.equals("正文实体一致性")
                 && !block.exp.equals("中英文标点混用") && !block.exp.equals("标点多余");
     }
