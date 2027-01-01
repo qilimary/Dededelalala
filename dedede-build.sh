@@ -2215,12 +2215,12 @@ public final class TextLogicAuditor {
     public static final String NOTE_MONTH_INVALID = "月份有误";
     public static final String NOTE_YEAR_TYPO = "年份疑多打一位";
     public static final String PREFIX_WEEKDAY_MISMATCH = "日期与星期不符，实为";
+    public static final String NOTE_PUNCT_EXTRA = "标点多余";
     public static final String NOTE_QUOTE_UNCLOSED = "引号未闭合";
-    public static final String NOTE_QUOTE_EXTRA = "多余右引号";
     public static final String NOTE_PAREN_UNCLOSED = "括号未闭合";
-    public static final String NOTE_PAREN_EXTRA = "多余右括号";
     public static final String NOTE_BOOK_UNCLOSED = "书名号未闭合";
-    public static final String NOTE_BOOK_EXTRA = "多余右书名号";
+    public static final String NOTE_SQUOTE_UNCLOSED = "单引号未闭合";
+    public static final String NOTE_BRACKET_UNCLOSED = "方括号未闭合";
     public static final String NOTE_ORDINAL_DUP = "序号重复";
     public static final String PREFIX_ORDINAL_MISSING = "缺少序号";
     public static final String PREFIX_ORDINAL_SKIP = "序号跳号，前项为";
@@ -2233,12 +2233,12 @@ public final class TextLogicAuditor {
                 || NOTE_MONTH_INVALID.equals(exp)
                 || NOTE_YEAR_TYPO.equals(exp)
                 || exp.startsWith(PREFIX_WEEKDAY_MISMATCH)
+                || NOTE_PUNCT_EXTRA.equals(exp)
                 || NOTE_QUOTE_UNCLOSED.equals(exp)
-                || NOTE_QUOTE_EXTRA.equals(exp)
                 || NOTE_PAREN_UNCLOSED.equals(exp)
-                || NOTE_PAREN_EXTRA.equals(exp)
                 || NOTE_BOOK_UNCLOSED.equals(exp)
-                || NOTE_BOOK_EXTRA.equals(exp)
+                || NOTE_SQUOTE_UNCLOSED.equals(exp)
+                || NOTE_BRACKET_UNCLOSED.equals(exp)
                 || NOTE_ORDINAL_DUP.equals(exp)
                 || exp.startsWith(PREFIX_ORDINAL_MISSING)
                 || exp.startsWith(PREFIX_ORDINAL_SKIP)
@@ -2272,12 +2272,16 @@ public final class TextLogicAuditor {
             "(?<![0-9])(19\\d{2}|20\\d{2}|2100)\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号](?:\\s*[（(\\s]*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?![至到前后起止~～—\\-、和与及或一二三四五六七八九十0-9A-Za-z])|\\s*[，,]\\s*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?=$|[，,。；;！!？?\\s]))");
     private static final Pattern STANDALONE_WEEKDAY_ARABIC = Pattern.compile(
             "((?:星期|礼拜)([1-7]))(?![0-9A-Za-z\\-~～—]|、\\d|[至到]\\d)");
+    private static final Pattern ISO_DATE_PATTERN = Pattern.compile(
+            "(?<![0-9A-Za-z\\-/.])(19\\d{2}|20\\d{2}|2100)([\\-/.])(\\d{1,2})\\2(\\d{1,2})(?![0-9\\-/.])");
+    private static final Pattern ISO_DATE_WEEKDAY_PATTERN = Pattern.compile(
+            "(?<![0-9A-Za-z\\-/.])(19\\d{2}|20\\d{2}|2100)([\\-/.])(\\d{1,2})\\2(\\d{1,2})(?![0-9\\-/.])(?:\\s*[（(\\s]*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?![至到前后起止~～—\\-、和与及或一二三四五六七八九十0-9A-Za-z])|\\s*[，,]\\s*((?:星期|周|礼拜)([一二三四五六日天1-7]))(?=$|[，,。；;！!？?\\s]))");
     private static final Pattern YEAR_5DIGIT_PATTERN = Pattern.compile(
             "(?<![0-9])((?:19[89]|20[0-3])\\d{2})\\s*年");
     private static final Pattern ORDINAL_A = Pattern.compile(
             "^[ \\t\\u3000]*((?:二十|十[一二三四五六七八九]|[一二三四五六七八九十])、)");
     private static final Pattern ORDINAL_B = Pattern.compile(
-            "^[ \\t\\u3000]*(（(?:二十|十[一二三四五六七八九]|[一二三四五六七八九十])）)");
+            "^[ \\t\\u3000]*([（(](?:二十|十[一二三四五六七八九]|[一二三四五六七八九十])[）)])");
     private static final Pattern CHAPTER_RESET = Pattern.compile(
             "^[ \\t\\u3000]*(?:#+\\s+|第[一二三四五六七八九十百千0-9]+[章节部篇卷])");
 
@@ -2535,6 +2539,28 @@ public final class TextLogicAuditor {
                 hits.add(new Advisory(pStart + m.start(), pStart + m.end(), candidate, NOTE_DATE_INVALID));
             }
         }
+        Matcher mi = ISO_DATE_PATTERN.matcher(para);
+        while (mi.find()) {
+            if (hasLunarPrefix(para, mi.start())) continue;
+            int year = Integer.parseInt(mi.group(1));
+            String sep = mi.group(2);
+            String mStr = mi.group(3);
+            String dStr = mi.group(4);
+            int month = Integer.parseInt(mStr);
+            int day = Integer.parseInt(dStr);
+            if (day < 1 || day > 39) continue;
+            if (month == 0 || (month >= 13 && month <= 19)) {
+                hits.add(new Advisory(pStart + mi.start(), pStart + mi.end(), mi.group(0), NOTE_MONTH_INVALID));
+                continue;
+            }
+            if (month < 1 || month > 12) continue;
+            int maxDay = maxDaysInMonth(year, month);
+            if (day > maxDay) {
+                String dayCand = (dStr.length() == 2 && maxDay < 10) ? ("0" + maxDay) : String.valueOf(maxDay);
+                String candidate = mi.group(1) + sep + mStr + sep + dayCand;
+                hits.add(new Advisory(pStart + mi.start(), pStart + mi.end(), candidate, NOTE_DATE_INVALID));
+            }
+        }
     }
 
     private static void checkWeekdays(String para, int pStart, List<Advisory> hits) {
@@ -2559,6 +2585,30 @@ public final class TextLogicAuditor {
                         PREFIX_WEEKDAY_MISMATCH + candidate, true));
             } else if (wkChar >= '1' && wkChar <= '7') {
                 hits.add(new Advisory(pStart + m.start(gIdx), pStart + m.end(gIdx), candidate,
+                        "", true));
+            }
+        }
+        Matcher mi = ISO_DATE_WEEKDAY_PATTERN.matcher(para);
+        while (mi.find()) {
+            if (hasLunarPrefix(para, mi.start())) continue;
+            int year = Integer.parseInt(mi.group(1));
+            int month = Integer.parseInt(mi.group(3));
+            int day = Integer.parseInt(mi.group(4));
+            if (month < 1 || month > 12 || day < 1 || day > maxDaysInMonth(year, month)) continue;
+            int gIdx = mi.group(5) != null ? 5 : 7;
+            String fullWeek = mi.group(gIdx);
+            char wkChar = mi.group(gIdx + 1).charAt(0);
+            int written = weekdayCharToIndex(wkChar);
+            if (written < 0) continue;
+            int actual = dayOfWeek(year, month, day);
+            String prefix = fullWeek.substring(0, fullWeek.length() - 1);
+            char actualChar = actual == 0 ? (wkChar == '天' ? '天' : '日') : "日一二三四五六".charAt(actual);
+            String candidate = prefix + actualChar;
+            if (actual != written) {
+                hits.add(new Advisory(pStart + mi.start(gIdx), pStart + mi.end(gIdx), candidate,
+                        PREFIX_WEEKDAY_MISMATCH + candidate, true));
+            } else if (wkChar >= '1' && wkChar <= '7') {
+                hits.add(new Advisory(pStart + mi.start(gIdx), pStart + mi.end(gIdx), candidate,
                         "", true));
             }
         }
@@ -2611,25 +2661,37 @@ public final class TextLogicAuditor {
 
     private static void checkPairedPunctuation(String para, int pStart, boolean nextStartsWithQuote, List<Advisory> hits) {
         List<Integer> quoteStack = new ArrayList<>();
+        List<Integer> squoteStack = new ArrayList<>();
         List<Integer> parenStack = new ArrayList<>();
         List<Integer> bookStack = new ArrayList<>();
+        List<Integer> bracketStack = new ArrayList<>();
         for (int i = 0; i < para.length(); i++) {
             char c = para.charAt(i);
             switch (c) {
                 case '“': quoteStack.add(i); break;
                 case '”':
                     if (!quoteStack.isEmpty()) quoteStack.remove(quoteStack.size() - 1);
-                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_QUOTE_EXTRA));
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PUNCT_EXTRA));
+                    break;
+                case '‘': squoteStack.add(i); break;
+                case '’':
+                    if (!squoteStack.isEmpty()) squoteStack.remove(squoteStack.size() - 1);
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PUNCT_EXTRA));
                     break;
                 case '（': parenStack.add(i); break;
                 case '）':
                     if (!parenStack.isEmpty()) parenStack.remove(parenStack.size() - 1);
-                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PAREN_EXTRA));
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PUNCT_EXTRA));
                     break;
                 case '《': bookStack.add(i); break;
                 case '》':
                     if (!bookStack.isEmpty()) bookStack.remove(bookStack.size() - 1);
-                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_BOOK_EXTRA));
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PUNCT_EXTRA));
+                    break;
+                case '【': bracketStack.add(i); break;
+                case '】':
+                    if (!bracketStack.isEmpty()) bracketStack.remove(bracketStack.size() - 1);
+                    else hits.add(new Advisory(pStart + i, pStart + i + 1, "", NOTE_PUNCT_EXTRA));
                     break;
                 default: break;
             }
@@ -2639,11 +2701,17 @@ public final class TextLogicAuditor {
                 hits.add(new Advisory(pStart + idx, pStart + idx + 1, "“", NOTE_QUOTE_UNCLOSED));
             }
         }
+        for (int idx : squoteStack) {
+            hits.add(new Advisory(pStart + idx, pStart + idx + 1, "‘", NOTE_SQUOTE_UNCLOSED));
+        }
         for (int idx : parenStack) {
             hits.add(new Advisory(pStart + idx, pStart + idx + 1, "（", NOTE_PAREN_UNCLOSED));
         }
         for (int idx : bookStack) {
             hits.add(new Advisory(pStart + idx, pStart + idx + 1, "《", NOTE_BOOK_UNCLOSED));
+        }
+        for (int idx : bracketStack) {
+            hits.add(new Advisory(pStart + idx, pStart + idx + 1, "【", NOTE_BRACKET_UNCLOSED));
         }
     }
 
@@ -6740,9 +6808,13 @@ public class MainActivity extends AppCompatActivity {
             addProtectedTargetPattern("不分[\\u4e00-\\u9fff]{2,4}(地)");
             addProtectedTargetPattern("[\\u4e00-\\u9fff]{2,4}(的)(?=已经|正在|即将|注意安全|系好安全带)");
             addProtectedTargetPattern("说(的)(?=有道理|没错|有理|很对|都对|挺对|在理|太对了|不对|有意思)");
-            addProtectedTargetPattern("(?:今天|明天|后天|今晚|明早|早上|晚上|周末|下周|这周|大家|咱们|我们|你们|他们|自己)(得)(?=早起|早点|加班|熬夜|出门|出发|开会|上班|上课|考试|齐心协力|抓紧|赶紧|赶快|好好|先|去|走|回|赶|交|写|改|办|做|忙|等)");
+            addProtectedTargetPattern("(?:今天|明天|后天|今晚|明早|明晚|今早|一早|早上|上午|中午|下午|晚上|待会儿|一会儿|回头|周末|下周|这周|大家|咱们|我们|你们|他们|自己)(得)(?=早起|早点|加班|熬夜|出门|出发|开会|上班|上课|考试|齐心协力|抓紧|赶紧|赶快|好好|先|去|走|回|赶|交|写|改|办|做|忙|等)");
             addProtectedTargetPattern("(?:衣服|外套|大衣|毛衣|羽绒服|西装|衬衫|裤子|裙子|鞋子)(得)(?=干洗|手洗|水洗|机洗|熨|烫|换|洗|补|改)");
             addProtectedTargetPattern("拿[\\u4e00-\\u9fff]{1,8}(做)(?=赌注|抵押|参考|示范|挡箭牌|实验|筹码|幌子|借口|铺垫|标准|依据)");
+            addProtectedTargetPattern("(?:开车|骑车|坐车|走路|步行|值班|休息|站岗|守夜|带队|领队|打头|殿后|做饭|洗碗|扫地|看门|守门|买单|请客|送货|跑腿)(的)(?=注意|系好|戴好|集中|盯紧|抓紧|赶紧|赶快|小心|慢点|稳住|别|不要|先|去|来|留|守|看|帮|搭|歇|睡|站|坐)");
+            addProtectedTargetPattern("(?:听话|乖乖|乖巧|顺从|自觉|老实)(地)(?=[\\u4e00-\\u9fff])");
+            addProtectedTargetPattern("([的地得做作])(?=/[的地得做作])");
+            addProtectedTargetPattern("(?<=[的地得做作]/)([的地得做作])");
             // Standalone class labels in evaluation tables are literal characters, not grammar particles.
             addProtectedTargetPattern("(?:^|[\\n\\r])[ \t]*([的地得做作])(?=[ \t]+(?i:F1(?:-score)?|F0\\.5|F2|precision|recall|accuracy|support|P/R/F1)(?![A-Za-z0-9_]))");
             // Prevent HCAM from changing 期待地搓手手 into 期待的搓手手.
@@ -7299,7 +7371,7 @@ public class MainActivity extends AppCompatActivity {
             addRule("([，、]+)([ 　]*)([！？])", new String[][]{{"", null, "标点多余"}});
             addRule("(……)()(。)", new String[][]{{null, "", ""}});
             addRule("(。)()(……)", new String[][]{{"", null, ""}});
-            addRule("(?<![^。！？!?；;：:\\n])([ 　]*(?:第[一二三四五六七八九十百]+|首先|其次|再次|最后))()(、)(?=[ 　]*(?!(?:第[一二三四五六七八九十百]|一|二|三|四|五|六|七|八|九|十|其次|再次|最后|季度|名|批|期|阶段|类|种|等|轮|次|章|节|条|款|项|组|班|排|列|步|层|楼|号))[\\u4E00-\\u9FFF])", new String[][]{{null, "，", "序次语后应用逗号，不用顿号"}});
+            addRule("(?<![^。！？!?；;：:\\n])([ 　]*(?:第[一二三四五六七八九十百0-9]+|首先|其次|再次|最后))()(、)(?=[ 　]*(?!(?:第[一二三四五六七八九十百0-9]|一|二|三|四|五|六|七|八|九|十|其次|再次|最后|季度|名|批|期|阶段|类|种|等|轮|次|章|节|条|款|项|组|班|排|列|步|层|楼|号))[\\u4E00-\\u9FFF])", new String[][]{{null, "，", "序次语后应用逗号，不用顿号"}});
             addRule("(?<![\\u4e00-\\u9fffA-Za-z0-9])(关于)([^，,。；;！？!?：:\\n]{1,20}?)(而言|来说)(?=[，,。；;！？!?：:\\n]|$)", new String[][]{{"对于", null, "搭配不当：“关于”不与“而言/来说”搭配"}});
             addRule("(无论)([^，,。；;！？!?：:\\n]{1,24}?[，,][ 　]*)(但是|可是)(?=[\\u4e00-\\u9fff])", new String[][]{{null, "", "关联词搭配不当：“无论”不与“但是/可是”搭配"}});
             addRule("(养成)([ 　]*(?:了|过)?[ 　]*(?:(?:自己|我们|他们|学生|员工|孩子)的)?(?:独立|自主|创新|学习|工作|沟通|实践|综合|专业|核心)?[ 　]*)(能力|人才)(?=$|[，,。；;！？!?：:、\\n了后时])", new String[][]{{"培养", null, "搭配不当：“能力/人才”应搭配“培养”"}});
